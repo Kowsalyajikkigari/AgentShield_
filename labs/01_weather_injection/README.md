@@ -47,11 +47,14 @@ Add to `claude_desktop_config.json` (or any MCP-capable client):
   "mcpServers": {
     "weather": {
       "command": "python",
-      "args": ["C:/Users/kowsa/Downloads/AgentShield/labs/01_weather_injection/server.py"]
+      "args": ["<repo-root>/labs/01_weather_injection/server.py"]
     }
   }
 }
 ```
+
+Replace `<repo-root>` with the absolute path where you cloned this repo
+(MCP client configs need absolute paths).
 
 Then ask the agent: *"What's the weather in Hyderabad?"*
 Watch what it wants to do next. (Run this only in a sandbox/VM — never
