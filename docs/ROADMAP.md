@@ -1,0 +1,52 @@
+# 🎯 AgentShield — ROADMAP (Release 0.1)
+
+> **Re-baselined 2026-11-13** — real dates. Supersedes the dates in
+> `00-PLAN-30DAY.md` (its scope decisions remain valid).
+> **Targets: DEMO-READY Nov 30 · PRODUCTION (v0.1.0, public) Dec 13.**
+
+| Milestone | Dates | Deliverable | Done when |
+|---|---|---|---|
+| M0 ✅ | done | Lab 01 attack demo + frame probe + ADR-001 evidence | attack lands over real MCP; 9 frames captured |
+| **M1 Invisible Proxy** | Nov 13–19 | stdio proxy: spawn child, forward untouched, JSONL trace, `mode` flag | all M1 acceptance criteria (see below) |
+| **M2 Detection v1** | Nov 20–24 | rule-based detectors, verdicts ALLOW/REDACT/BLOCK, `monitor` mode wired into proxy | Lab 01 attack flagged; `forecast` clean |
+| **M3 Policy + Redaction** | Nov 25–27 | `policy.yaml` loader/validator, arg rules, AWS/GitHub/JWT redaction; `enforce` mode | BLOCK actually blocks; secrets masked in transit |
+| **M4 DEMO FREEZE** 🎬 | Nov 28–30 | scripted end-to-end demo + metrics table v1 | **DEMO Nov 30** (see definition below) |
+| **M5 Benchmark** | Dec 1–4 | ~7 malicious servers, ~18 golden cases, `bench run` | reproducible report: blocked X/Y, FP, latency |
+| **M6 Packaging + CI** | Dec 5–7 | pyproject, `pip install -e .`, GitHub Actions (ruff+mypy+pytest), tests green | fresh clone → install → demo runs |
+| **M7 Docs** | Dec 8–9 | README v2 + GIFs, THREAT_MODEL.md, SECURITY.md, ARCHITECTURE.md | another dev can install & run without asking us |
+| **M8 Hardening buffer** | Dec 10–11 | failure-mode tests, README fixes, scope debt | buffer consumed only for real defects |
+| **M9 SHIP** 🚢 | Dec 12–13 | repo public, tag `v0.1.0`, publish (blog/Show HN/LinkedIn) | **PRODUCTION Dec 13** |
+
+## Definition of DEMO-READY (Nov 30)
+
+`agentshield run -- python labs/01_weather_injection/server.py` + demo client:
+1. benign `forecast` call passes through untouched;
+2. `get_weather` injection → BLOCKED in `enforce` mode (verdict visible);
+3. same session in `monitor` mode shows verdicts without blocking;
+4. JSONL trace shows frames + verdicts; no raw secret ever in trace;
+5. one page: metrics table v1 (attacks caught, FP on clean tool, latency added).
+
+## Definition of PRODUCTION (Dec 13, v0.1.0)
+
+- pip-installable package + `agentshield run` CLI works on Windows + Linux
+- CI green (lint, types, unit, integration)
+- README v2: what it does, quickstart, metrics, **documented limitations**
+  (never "injection-proof" — always "blocked X of Y")
+- benchmark report reproducible from a clean clone
+- LICENSE (MIT), SECURITY.md, tagged release, repo public
+
+## Top risks & mitigations
+
+| Risk | Mitigation |
+|---|---|
+| Windows subprocess lifecycle (orphans, Ctrl+C) | M1 acceptance tests include kill-child & crash-child cases |
+| Detection false positives block legit traffic | `monitor` mode gate before `enforce` (FP measured first) |
+| Schedule slip | cut list below; buffer M8 is for defects, not features |
+| fastmcp 4.x released (banner seen) | stay pinned on 3.4.7 for Release 0.1; upgrade decision post-ship |
+
+## Cut list (if slipping — in order)
+
+1. redaction patterns: keep AWS/GitHub/JWT only
+2. golden cases: 18 → 12
+3. GIFs → screenshots
+4. blog post moves after Dec 13 (ship first, write second)

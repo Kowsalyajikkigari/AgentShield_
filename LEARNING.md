@@ -23,3 +23,12 @@
 - Confused me:
 - Interview answer I can now give:
 - Tomorrow:
+
+## Day 2 — Nov 13 (frame probe + ADR-001 evidence)
+- Built: `frame_probe.py` — wrapped the SDK's streams, printed all 9 raw JSON-RPC
+  frames of a full Lab-01 session; ADR-001 drafted with evidence; ROADMAP re-baselined
+  (demo Nov 30, production Dec 13).
+- Learned (own words):
+- Confused me:
+- Interview answer I can now give:
+- Tomorrow:

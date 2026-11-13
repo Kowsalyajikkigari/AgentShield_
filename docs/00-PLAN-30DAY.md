@@ -2,6 +2,10 @@
 
 > START: Aug 25 (Day 1). Original idea Aug 21. Budget: ~2 hrs/day × 30 days.
 > The old 8-week version is in `00-LEARNING-PATH.md` (reference only).
+>
+> **RE-BASELINE 2026-11-13:** dates moved — the authoritative schedule is now
+> `docs/ROADMAP.md` (**demo Nov 30, production Dec 13**). Scope decisions below
+> remain valid.
 
 ---
 
