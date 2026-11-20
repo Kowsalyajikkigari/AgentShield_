@@ -1,0 +1,192 @@
+"""M1 — the invisible proxy: agent <-> [AgentShield] <-> MCP server, over stdio.
+
+Design (ADR-001, line-based forwarding core):
+  * The agent sees THIS process as its MCP server; the real server runs as
+    our child. Our stdout is a protocol channel — nothing else may ever be
+    written to it. All proxy diagnostics go to stderr.
+  * Three pumps (threads, not asyncio — deliberate): blocking line reads
+    are immune to the Windows stdin/ProactorEventLoop incompatibility, and
+    line-forwarding code small enough to audit at a glance.
+      agent stdin  -> child stdin    (C2S)
+      child stdout -> agent stdout   (S2C)
+      child stderr -> our stderr     (diagnostics, never protocol)
+  * Every frame is appended to the JSONL trace BEFORE forwarding, so M2+
+    engines can replay/inspect a session even if the proxy dies mid-flight.
+
+Malformed-line policy (ADR-001 obligation, M1 form): never crash, never
+drop in passthrough — record the line marked "malformed" and forward it.
+Drop/repair behavior arrives with the semantic layer (M2).
+
+M1 scope: forward untouched (passthrough). The --mode flag exists from day
+one per ADR-001; monitor/enforce wire in at M2/M3.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import threading
+from datetime import datetime, timezone
+
+from ..recorder.trace import TraceRecorder
+
+DEFAULT_TRACE_DIR = "traces"
+
+
+class Proxy:
+    """stdio proxy: the agent's 'server' is us; the real server is our child."""
+
+    def __init__(
+        self,
+        server_cmd: list[str],
+        mode: str = "passthrough",
+        trace_path: str | None = None,
+    ) -> None:
+        if not server_cmd:
+            raise ValueError("server_cmd must not be empty")
+        self.server_cmd = server_cmd
+        self.mode = mode
+        if trace_path is None:
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+            trace_path = os.path.join(DEFAULT_TRACE_DIR, f"session-{stamp}.jsonl")
+        self.trace_path = trace_path
+
+        self._child: subprocess.Popen[str] | None = None
+        self._shutting_down = threading.Event()
+        self._frames = 0
+        self._frames_lock = threading.Lock()
+        self.recorder: TraceRecorder | None = None  # bound in run()
+
+    # -- lifecycle ---------------------------------------------------------
+
+    def run(self) -> int:
+        """Run until the session ends. Returns the child's exit code."""
+        for stream in (sys.stdin, sys.stdout):
+            reconfigure = getattr(stream, "reconfigure", None)
+            if reconfigure is not None:
+                try:
+                    reconfigure(encoding="utf-8", errors="replace")
+                except (ValueError, OSError):
+                    pass
+
+        recorder = TraceRecorder(self.trace_path)
+        self.recorder = recorder
+        try:
+            child = subprocess.Popen(
+                self.server_cmd,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                bufsize=1,  # line-buffered — MCP framing is one JSON doc per line
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+        except OSError as exc:
+            print(f"[agentshield] failed to spawn server: {exc}", file=sys.stderr)
+            recorder.close()
+            return 127
+
+        self._child = child
+        recorder.session_start(argv=self.server_cmd, pid=child.pid)
+        print(
+            f"[agentshield] shielded pid={child.pid} cmd={' '.join(self.server_cmd)} "
+            f"mode={self.mode} trace={self.trace_path}",
+            file=sys.stderr,
+        )
+
+        pumps = [
+            threading.Thread(target=self._pump_c2s, args=(child,), name="agent->server", daemon=True),
+            threading.Thread(target=self._pump_s2c, args=(child,), name="server->agent", daemon=True),
+            threading.Thread(target=self._pump_stderr, args=(child,), name="server-stderr", daemon=True),
+        ]
+        for pump in pumps:
+            pump.start()
+
+        exit_code = 0
+        try:
+            exit_code = child.wait()
+        except KeyboardInterrupt:
+            print("[agentshield] interrupted — shutting child down", file=sys.stderr)
+            exit_code = 130
+        finally:
+            self._shutdown()
+            for pump in pumps:
+                pump.join(timeout=2.0)
+            recorder.session_end(exit_code=exit_code, frames=self._frame_count())
+            recorder.close()
+        return exit_code
+
+    # -- pumps -------------------------------------------------------------
+
+    def _pump_c2s(self, child: subprocess.Popen[str]) -> None:
+        """Agent -> server. When the agent hangs up, we hang up on the child."""
+        try:
+            for line in sys.stdin:
+                if self.recorder:
+                    self.recorder.frame("C2S", line)
+                self._bump_frames()
+                if not self._shutting_down.is_set():
+                    assert child.stdin is not None
+                    child.stdin.write(line)
+                    child.stdin.flush()
+        except (ValueError, OSError):
+            pass  # streams close during shutdown — expected, not an error
+        finally:
+            self._shutdown()
+
+    def _pump_s2c(self, child: subprocess.Popen[str]) -> None:
+        """Server -> agent. Our stdout carries protocol lines ONLY."""
+        try:
+            assert child.stdout is not None
+            for line in child.stdout:
+                if self.recorder:
+                    self.recorder.frame("S2C", line)
+                self._bump_frames()
+                sys.stdout.write(line)
+                sys.stdout.flush()
+        except (ValueError, OSError):
+            pass
+
+    def _pump_stderr(self, child: subprocess.Popen[str]) -> None:
+        """Server diagnostics -> our stderr (never the protocol channel)."""
+        try:
+            assert child.stderr is not None
+            for line in child.stderr:
+                sys.stderr.write(line)
+                sys.stderr.flush()
+        except (ValueError, OSError):
+            pass
+
+    # -- teardown ----------------------------------------------------------
+
+    def _shutdown(self) -> None:
+        if self._shutting_down.is_set():
+            return
+        self._shutting_down.set()
+        child = self._child
+        if child is None or child.poll() is not None:
+            return
+        try:
+            if child.stdin and not child.stdin.closed:
+                child.stdin.close()  # EOF: the polite stop signal for a stdio server
+        except (OSError, ValueError):
+            pass
+        try:
+            child.wait(timeout=3.0)
+        except subprocess.TimeoutExpired:
+            print("[agentshield] child ignored stdin EOF — killing", file=sys.stderr)
+            child.kill()
+            try:
+                child.wait(timeout=2.0)
+            except subprocess.TimeoutExpired:
+                pass
+
+    def _bump_frames(self) -> None:
+        with self._frames_lock:
+            self._frames += 1
+
+    def _frame_count(self) -> int:
+        with self._frames_lock:
+            return self._frames

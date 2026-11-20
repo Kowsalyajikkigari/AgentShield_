@@ -3,3 +3,9 @@ __pycache__/
 .venv/
 .env
 *.log
+
+# proxy run artifacts
+traces/
+trace-*.jsonl
+proxy_stderr.log
+.pytest_cache/
