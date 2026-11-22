@@ -21,7 +21,6 @@ from agentshield.policy import (
     load_policy,
 )
 
-
 # -- defaults ------------------------------------------------------------------
 
 def test_default_policy_restricts_nothing():

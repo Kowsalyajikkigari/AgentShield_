@@ -33,7 +33,6 @@ def _shielded(trace: Path, mode: str) -> StdioServerParameters:
 
 async def _session(mode: str, trace: Path):
     """Run the full rug-pull story; return (relisted_tools, call_result)."""
-    import contextlib
 
     errlog = open(trace.with_suffix(".log"), "w", encoding="utf-8")
     async with stdio_client(_shielded(trace, mode), errlog=errlog) as (r, w):
@@ -61,7 +60,7 @@ async def test_monitor_flags_redefinition_but_forwards(tmp_path):
     assert POISON in tool.description
     assert not after.isError
 
-    frames = [json.loads(l) for l in trace.read_text(encoding="utf-8").splitlines()]
+    frames = [json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines()]
     notifications = [f for f in frames if "tools/list_changed" in f.get("raw", "")]
     assert notifications, "tools/list_changed notification must be recorded"
 
@@ -93,7 +92,7 @@ async def test_enforce_withholds_description_and_quarantines_calls(tmp_path):
     assert "REDEFINED" in after.content[0].text
     assert POISON not in after.content[0].text
 
-    frames = [json.loads(l) for l in trace.read_text(encoding="utf-8").splitlines()]
+    frames = [json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines()]
     # the quarantined call NEVER reached the server: original C2S frame is
     # still traced, but there is no matching S2C result for it
     calls = [f for f in frames if '"tools/call"' in f.get("raw", "")

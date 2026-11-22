@@ -8,8 +8,8 @@ ALLOW/REDACT/BLOCK exactly as in M2.
 """
 
 from .patterns import (
-    REDACTION_PATTERNS,
     REDACT_MARKER,
+    REDACTION_PATTERNS,
     RedactionPattern,
     apply_redactions,
     mask_text,

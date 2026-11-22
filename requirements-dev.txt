@@ -1,4 +1,6 @@
-# Test dependencies (tests/ landed in M1; packaging/CI is M6 — until then:
-#   pip install -r requirements.txt -r requirements-dev.txt
+# Dev tools (superseded by pyproject extras — prefer:  pip install -e ".[dev]")
 pytest>=8
 pytest-asyncio>=1.0
+ruff>=0.8
+mypy>=1.13
+types-PyYAML>=6

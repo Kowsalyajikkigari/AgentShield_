@@ -80,7 +80,7 @@ async def test_enforce_deny_tool_blocks_call_before_server(tmp_path):
     assert "sunny" in clean.content[0].text
 
     # trace: the C2S request frame carries the BLOCK verdict + enforcement
-    records = [json.loads(l) for l in trace_path.read_text(encoding="utf-8").splitlines()]
+    records = [json.loads(line) for line in trace_path.read_text(encoding="utf-8").splitlines()]
     denied_frames = [
         r for r in records
         if r.get("dir") == "C2S" and "get_weather" in r.get("raw", "") and "verdict" in r
@@ -117,7 +117,7 @@ async def test_enforce_arg_rule_blocks_on_arguments(tmp_path):
     assert not ok.isError
     assert "sunny" in ok.content[0].text
 
-    records = [json.loads(l) for l in trace_path.read_text(encoding="utf-8").splitlines()]
+    records = [json.loads(line) for line in trace_path.read_text(encoding="utf-8").splitlines()]
     blocked_frames = [
         r for r in records
         if r.get("dir") == "C2S" and "forbidden-city" in r.get("raw", "") and "verdict" in r
@@ -140,7 +140,7 @@ async def test_monitor_records_policy_verdict_but_forwards(tmp_path):
     assert result.isError is False
     assert "31C" in result.content[0].text
 
-    records = [json.loads(l) for l in trace_path.read_text(encoding="utf-8").splitlines()]
+    records = [json.loads(line) for line in trace_path.read_text(encoding="utf-8").splitlines()]
     frames = [
         r for r in records
         if r.get("dir") == "C2S" and "get_weather" in r.get("raw", "") and "verdict" in r

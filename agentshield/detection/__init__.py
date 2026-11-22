@@ -9,8 +9,8 @@ Scope: rules-only v1 (no LLM-as-judge) per the cuts in docs/00-PLAN-30DAY.md.
 
 from .decoders import extract_encoded_payloads
 from .rules import RULES, Rule
-from .stego import extract_hidden_ascii
 from .scanner import ALLOW, BLOCK, REDACT, Hit, Verdict, decide, scan
+from .stego import extract_hidden_ascii
 
 __all__ = [
     "ALLOW",

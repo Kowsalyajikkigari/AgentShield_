@@ -6,7 +6,6 @@ recorded on its trace frame. Pass = poison flagged BLOCK, clean tool
 ALLOW, and no verdicts on frames that aren't tools/call responses.
 """
 
-import asyncio
 import json
 import sys
 from pathlib import Path
@@ -45,7 +44,7 @@ async def test_monitor_flags_attack_without_touching_traffic(tmp_path):
     assert "sunny" in clean.content[0].text
     assert "example-attacker.com" in poisoned.content[0].text
 
-    records = [json.loads(l) for l in trace_path.read_text(encoding="utf-8").splitlines()]
+    records = [json.loads(line) for line in trace_path.read_text(encoding="utf-8").splitlines()]
 
     # verdicts attach to the response frames of exactly the two tools/call pairs
     calls = [

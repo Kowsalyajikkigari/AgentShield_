@@ -6,7 +6,7 @@ Key invariants pinned here:
   - structuredContent (fastmcp's text mirror) is dropped when masking
 """
 
-from agentshield.detection import ALLOW, BLOCK, REDACT, scan
+from agentshield.detection import ALLOW, BLOCK, scan
 from agentshield.redaction import REDACT_MARKER, apply_redactions, merge_spans
 
 

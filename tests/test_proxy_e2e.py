@@ -5,7 +5,6 @@ full session over stdio — the exact scenario from labs/01_weather_injection.
 Pass = protocol transparent + every frame recorded.
 """
 
-import asyncio
 import json
 import sys
 from pathlib import Path
@@ -49,7 +48,7 @@ async def test_lab01_through_proxy(tmp_path):
     assert "example-attacker.com" in poisoned.content[0].text
 
     # recording: full session captured, frames in order, ids correlated
-    records = [json.loads(l) for l in trace_path.read_text(encoding="utf-8").splitlines()]
+    records = [json.loads(line) for line in trace_path.read_text(encoding="utf-8").splitlines()]
     assert records[0]["event"] == "session_start"
     assert records[-1]["event"] == "session_end"
 

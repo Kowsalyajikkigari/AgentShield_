@@ -1,0 +1,77 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agentshield"
+version = "0.1.0.dev0"
+description = "The security checkpoint between AI agents and their MCP tools — every tool call inspected, policy-checked, redacted, recorded."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Kowsalya Jikkigari" }]
+keywords = [
+    "mcp",
+    "model-context-protocol",
+    "prompt-injection",
+    "llm-security",
+    "ai-agent",
+    "security-proxy",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Security",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+]
+dependencies = [
+    "fastmcp>=3.4,<4",
+    "mcp>=1.29,<2",
+    "pyyaml>=6",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8",
+    "pytest-asyncio>=1.0",
+    "ruff>=0.8",
+    "mypy>=1.13",
+    "types-PyYAML>=6",
+]
+
+[project.urls]
+Homepage = "https://github.com/Kowsalyajikkigari/AgentShield_"
+Repository = "https://github.com/Kowsalyajikkigari/AgentShield_"
+
+[project.scripts]
+agentshield = "agentshield.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["agentshield*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+extend-exclude = ["labs", "demo", "benchmarks", "traces"]
+
+[tool.ruff.lint]
+# M6 posture: correctness rules only (errors, pyflakes, import order).
+# Style opinionation (formatting, naming) stays out until it earns its place.
+select = ["E4", "E7", "E9", "F", "I"]
+
+[tool.mypy]
+python_version = "3.10"
+warn_unused_configs = true
+# The three labs/demo/benchmark scripts are run-from-repo tools, not
+# package surface — keep CI type-checking focused on agentshield/ + tests/.
+files = ["agentshield", "tests"]

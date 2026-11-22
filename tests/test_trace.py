@@ -44,7 +44,7 @@ class TestTraceRecorder:
         rec.session_end(exit_code=0, frames=2)
         rec.close()
 
-        records = [json.loads(l) for l in path.read_text(encoding="utf-8").splitlines()]
+        records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
         assert records[0]["event"] == "session_start"
         assert records[0]["pid"] == 42
         assert records[1]["dir"] == "C2S"

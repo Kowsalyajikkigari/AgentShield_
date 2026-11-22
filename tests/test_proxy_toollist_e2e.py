@@ -43,7 +43,7 @@ def _run(mode: str, tmp_path):
 
 
 def _trace_frames(trace_path):
-    records = [json.loads(l) for l in trace_path.read_text(encoding="utf-8").splitlines()]
+    records = [json.loads(line) for line in trace_path.read_text(encoding="utf-8").splitlines()]
     return [r for r in records if r.get("dir") == "S2C" and "tools" in r.get("raw", "")
             and "verdict" in r]
 

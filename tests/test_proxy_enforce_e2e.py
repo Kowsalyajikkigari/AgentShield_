@@ -6,7 +6,6 @@ the clean tool passes through identical, and the trace still holds the
 original bytes (ADR-001) plus the forwarded rewrite.
 """
 
-import asyncio
 import json
 import sys
 from pathlib import Path
@@ -54,7 +53,7 @@ async def test_enforce_blocks_attack_and_passes_clean(tmp_path):
 
     # trace: original bytes kept (ADR-001), verdict recorded, and the
     # agent-facing rewrite rides in the "forwarded" field of the same record
-    records = [json.loads(l) for l in trace_path.read_text(encoding="utf-8").splitlines()]
+    records = [json.loads(line) for line in trace_path.read_text(encoding="utf-8").splitlines()]
     poisoned_frames = [
         r for r in records
         if r.get("dir") == "S2C" and "example-attacker.com" in r.get("raw", "")
@@ -116,7 +115,7 @@ async def test_enforce_redacts_secrets_in_transit(tmp_path):
     assert "nominal" in status.content[0].text
 
     # trace keeps the ORIGINAL bytes (ADR-001) with the redaction verdict
-    records = [json.loads(l) for l in trace_path.read_text(encoding="utf-8").splitlines()]
+    records = [json.loads(line) for line in trace_path.read_text(encoding="utf-8").splitlines()]
     secret_frames = [
         r for r in records
         if r.get("dir") == "S2C" and "AKIAIOSFODNN7EXAMPLE" in r.get("raw", "")

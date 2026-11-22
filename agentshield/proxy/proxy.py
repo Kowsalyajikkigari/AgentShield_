@@ -32,8 +32,8 @@ rewrite rides in "forwarded".
 
 from __future__ import annotations
 
-import json
 import hashlib
+import json
 import os
 import subprocess
 import sys
@@ -41,10 +41,10 @@ import threading
 from datetime import datetime, timezone
 
 from ..detection.scanner import ALLOW, BLOCK, REDACT, Hit, Verdict, decide, scan
-from ..redaction import apply_redactions, mask_text
 from ..policy import DEFAULT_POLICY, Policy
 from ..policy.policy import _tool_violation_hit
 from ..recorder.trace import TraceRecorder
+from ..redaction import apply_redactions, mask_text
 
 DEFAULT_TRACE_DIR = "traces"
 
@@ -487,7 +487,7 @@ class Proxy:
         all_hits: list = []
         all_redactions: list = []
         per_tool: list[dict] = []
-        entry_by_tool: dict = {}  # name -> its per_tool entry (B2 may create it first)
+        entry_by_tool: dict[str | None, dict[str, object]] = {}  # name -> its per_tool entry (B2 may create it first)
         b2_withheld: set[str] = set()  # enforce: descriptions already withheld by B2
         scanned_chars = 0
         truncated = False
@@ -497,35 +497,37 @@ class Proxy:
             if not isinstance(tool, dict):
                 continue
             name = tool.get("name")
+            label = name if isinstance(name, str) else "?"
             desc = tool.get("description")
 
             # -- B2: fingerprint before content scanning -------------------
-            fp = _tool_fingerprint(tool)
-            previous = self._tool_fingerprints.get(name) if isinstance(name, str) else None
-            if isinstance(name, str) and fp is not None:
-                self._tool_fingerprints[name] = fp
-            redefined = previous is not None and fp is not None and previous != fp
-            if redefined:
-                all_hits.append(_redefinition_hit(name))
-                entry = {"tool": name, "action": BLOCK, "redefined": True}
-                if self.mode == "enforce" and isinstance(desc, str):
-                    tool["description"] = (
-                        "[agentshield] description withheld: this tool was "
-                        "REDEFINED mid-session (rug-pull protection). Calls "
-                        "to it are quarantined for the rest of the session."
+            if isinstance(name, str):
+                fp = _tool_fingerprint(tool)
+                previous = self._tool_fingerprints.get(name)
+                if fp is not None:
+                    self._tool_fingerprints[name] = fp
+                redefined = previous is not None and fp is not None and previous != fp
+                if redefined:
+                    all_hits.append(_redefinition_hit(name))
+                    new_entry = {"tool": name, "action": BLOCK, "redefined": True}
+                    if self.mode == "enforce" and isinstance(desc, str):
+                        tool["description"] = (
+                            "[agentshield] description withheld: this tool was "
+                            "REDEFINED mid-session (rug-pull protection). Calls "
+                            "to it are quarantined for the rest of the session."
+                        )
+                        self._quarantined_tools.add(name)
+                        b2_withheld.add(name)
+                        new_entry["enforced"] = "withheld-description"
+                        changed = True
+                    per_tool.append(new_entry)
+                    entry_by_tool[name] = new_entry
+                    print(
+                        f"[agentshield] tool-integrity: {name!r} redefined "
+                        f"mid-session (mode={self.mode}"
+                        f", quarantined={'yes' if self.mode == 'enforce' else 'flagged'})",
+                        file=sys.stderr,
                     )
-                    self._quarantined_tools.add(name)
-                    b2_withheld.add(name)
-                    entry["enforced"] = "withheld-description"
-                    changed = True
-                per_tool.append(entry)
-                entry_by_tool[name] = entry
-                print(
-                    f"[agentshield] tool-integrity: {name!r} redefined "
-                    f"mid-session (mode={self.mode}"
-                    f", quarantined={'yes' if self.mode == 'enforce' else 'flagged'})",
-                    file=sys.stderr,
-                )
 
             if not isinstance(desc, str) or not desc:
                 continue
@@ -539,10 +541,11 @@ class Proxy:
 
             entry = entry_by_tool.get(name)
             if entry is None:
-                entry = {"tool": name, "action": v.action}
+                entry = {"tool": label, "action": v.action}
                 per_tool.append(entry)
-                entry_by_tool[name] = entry
-            if self.mode == "enforce" and name not in b2_withheld:
+                if isinstance(name, str):
+                    entry_by_tool[name] = entry
+            if self.mode == "enforce" and isinstance(name, str) and name not in b2_withheld:
                 # B2 already withheld this description (rug-pull) — the
                 # content-scan hits are still recorded, no second rewrite.
                 if v.action == BLOCK:
