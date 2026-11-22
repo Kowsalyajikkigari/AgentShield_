@@ -20,8 +20,12 @@ Drop/repair behavior arrives with the semantic layer (M3, enforce mode).
 M2 scope: monitor mode — S2C responses to tools/call are scanned by the
 rules engine (agentshield.detection); each verdict lands on the frame's
 trace record ("verdict": {...}) and non-ALLOW verdicts also print to
-stderr. Traffic is still forwarded UNTOUCHED; block/redact wait for
-enforce mode (M3).
+stderr. Traffic is still forwarded UNTOUCHED.
+
+M3 scope: enforce mode — BLOCK replaces the frame with a synthetic tool
+error (isError=true, payload withheld); REDACT (and secret findings)
+mask flagged spans. The trace always keeps the ORIGINAL bytes; the
+rewritten line rides in "forwarded".
 """
 
 from __future__ import annotations
@@ -33,10 +37,34 @@ import sys
 import threading
 from datetime import datetime, timezone
 
-from ..detection.scanner import ALLOW, Verdict, scan
+from ..detection.scanner import ALLOW, BLOCK, REDACT, Verdict, scan
+from ..redaction import apply_redactions
 from ..recorder.trace import TraceRecorder
 
 DEFAULT_TRACE_DIR = "traces"
+
+
+def _synthetic_block(rid: object, hits: list[dict]) -> str:
+    """Build a protocol-correct MCP tool error replacing a BLOCKED frame.
+
+    isError=True is how MCP tools report failure — the agent sees a
+    natural tool error naming the detection rules, and NEVER sees the
+    withheld payload. Prevention, not notification.
+    """
+    rules = ", ".join(dict.fromkeys(h["rule"] for h in hits)) or "injection"
+    msg = (
+        "[agentshield] BLOCKED: indirect prompt injection detected in this "
+        f"tool result (rules: {rules}). The tool output was withheld."
+    )
+    resp = {
+        "jsonrpc": "2.0",
+        "id": rid,
+        "result": {
+            "content": [{"type": "text", "text": msg}],
+            "isError": True,
+        },
+    }
+    return json.dumps(resp, ensure_ascii=False) + "\n"
 
 
 def _result_text(result: object) -> str | None:
@@ -174,11 +202,12 @@ class Proxy:
         try:
             assert child.stdout is not None
             for line in child.stdout:
-                verdict = self._scan_response(line)
+                verdict, out_line = self._process_response(line)
+                forwarded = out_line if out_line != line else None
                 if self.recorder:
-                    self.recorder.frame("S2C", line, verdict=verdict)
+                    self.recorder.frame("S2C", line, verdict=verdict, forwarded=forwarded)
                 self._bump_frames()
-                sys.stdout.write(line)  # monitor NEVER modifies traffic
+                sys.stdout.write(out_line)  # enforce may rewrite; trace keeps the original
                 sys.stdout.flush()
         except (ValueError, OSError):
             pass
@@ -211,35 +240,58 @@ class Proxy:
             self._pending_calls.add(doc["id"])
 
     def _scan_response(self, line: str) -> dict | None:
-        """Scan a tools/call response (monitor mode). Returns verdict JSON.
+        """Scan a tools/call response, verdict only (kept for tests/readers)."""
+        data, _out = self._process_response(line)
+        return data
 
-        Returns None for anything that is not a response to a tracked
-        tools/call request — those frames are forwarded with no verdict.
+    def _process_response(self, line: str) -> tuple[dict | None, str]:
+        """Scan a tracked tools/call response; decide what to forward.
+
+        Returns (verdict_json_or_None, line_to_forward).
+
+        monitor: forward unchanged, verdict recorded (M2 promise).
+        enforce (M3): BLOCK -> synthetic tool error replaces the frame;
+        REDACT (or any secret finding) -> flagged spans masked. The
+        recorder keeps the ORIGINAL bytes either way (ADR-001: the trace
+        never loses bytes; the rewritten line rides in "forwarded").
         """
         if self.mode == "passthrough":
-            return None
+            return None, line
         try:
             doc = json.loads(line)
         except (json.JSONDecodeError, ValueError):
-            return None
+            return None, line
         if not isinstance(doc, dict):
-            return None
+            return None, line
         rid = doc.get("id")
         if rid is None or rid not in self._pending_calls:
-            return None
+            return None, line
         self._pending_calls.discard(rid)
         text = _result_text(doc.get("result"))
         if text is None:
-            return None
+            return None, line
         verdict: Verdict = scan(text)
         data = verdict.to_json()
-        if data["action"] != ALLOW:
-            rules = ", ".join(dict.fromkeys(hit["rule"] for hit in data["hits"]))
+
+        out = line
+        if self.mode == "enforce":
+            if verdict.action == BLOCK:
+                out = _synthetic_block(rid, data["hits"])
+                data["enforced"] = "blocked"
+            elif verdict.action == REDACT or verdict.redactions:
+                if apply_redactions(doc, verdict.hits, verdict.redactions):
+                    out = json.dumps(doc, ensure_ascii=False) + "\n"
+                    data["enforced"] = "redacted"
+
+        if data["action"] != ALLOW or data.get("enforced"):
+            rules = ", ".join(dict.fromkeys(hit["rule"] for hit in data["hits"])) or "-"
             print(
-                f"[agentshield] verdict id={rid} action={data['action']} rules={rules}",
+                f"[agentshield] verdict id={rid} action={data['action']} "
+                f"mode={self.mode} enforced={data.get('enforced', '-')} "
+                f"rules={rules} secrets={len(data['redactions'])}",
                 file=sys.stderr,
             )
-        return data
+        return data, out
 
     # -- teardown ----------------------------------------------------------
 

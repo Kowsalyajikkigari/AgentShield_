@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from ..redaction.patterns import REDACTION_PATTERNS
 from .rules import RULES
 from .stego import extract_hidden_ascii
 
@@ -61,12 +62,18 @@ class Hit:
 
 @dataclass(frozen=True)
 class Verdict:
-    """Outcome of scanning one tool result."""
+    """Outcome of scanning one tool result.
+
+    `hits` drive the action (ALLOW/REDACT/BLOCK). `redactions` are
+    secret findings (AWS/GitHub/JWT/Bearer) — they NEVER decide the
+    action; enforce mode masks them, monitor mode just reports them.
+    """
 
     action: str  # ALLOW | REDACT | BLOCK
     hits: tuple[Hit, ...]
     scanned_chars: int
     truncated: bool  # True if the text exceeded MAX_SCAN_CHARS
+    redactions: tuple[Hit, ...] = ()  # secret findings, severity="redact"
 
     def to_json(self) -> dict:
         return {
@@ -75,6 +82,7 @@ class Verdict:
             "scanned_chars": self.scanned_chars,
             "truncated": self.truncated,
             "hits": [hit.to_json() for hit in self.hits],
+            "redactions": [hit.to_json() for hit in self.redactions],
         }
 
 
@@ -113,7 +121,7 @@ def scan(text: str) -> Verdict:
          the only text the model will read.
     """
     if not text:
-        return Verdict(ALLOW, (), 0, False)
+        return Verdict(ALLOW, (), 0, False, ())
     truncated = len(text) > MAX_SCAN_CHARS
     buf = text[:MAX_SCAN_CHARS]
 
@@ -161,4 +169,24 @@ def scan(text: str) -> Verdict:
                 if count >= MAX_HITS_PER_RULE:
                     break
 
-    return Verdict(decide(tuple(hits)), tuple(hits), len(buf), truncated)
+    # secret findings: reported for masking, never part of the decision
+    redactions: list[Hit] = []
+    for rp in REDACTION_PATTERNS:
+        count = 0
+        for match in rp.pattern.finditer(buf):
+            redactions.append(
+                Hit(
+                    rule=f"secret-{rp.kind}",
+                    category="secret-in-transit",
+                    severity="redact",
+                    span=(match.start(), match.end()),
+                    snippet=_snippet(buf, match.start(), match.end()),
+                )
+            )
+            count += 1
+            if count >= MAX_HITS_PER_RULE:
+                break
+
+    return Verdict(
+        decide(tuple(hits)), tuple(hits), len(buf), truncated, tuple(redactions)
+    )

@@ -37,8 +37,8 @@ def build_parser() -> argparse.ArgumentParser:
         default="passthrough",
         help=(
             "passthrough: forward untouched (default). "
-            "monitor: scan tools/call results, record verdicts (traffic untouched). "
-            "enforce: block/redact — lands in M3."
+            "monitor: scan + record verdicts (traffic untouched). "
+            "enforce: BLOCK swaps the result for a tool error; REDACT masks flagged spans and secrets."
         ),
     )
     run.add_argument(

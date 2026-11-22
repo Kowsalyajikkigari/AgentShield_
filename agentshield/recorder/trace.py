@@ -94,12 +94,17 @@ class TraceRecorder:
             }
         )
 
-    def frame(self, direction: str, raw: str, verdict: dict | None = None) -> None:
+    def frame(self, direction: str, raw: str, verdict: dict | None = None,
+              forwarded: str | None = None) -> None:
         record: dict = {"ts": _now_iso(), "dir": direction}
         record.update(_describe(raw))
         record["raw"] = raw.rstrip("\r\n")
         if verdict is not None:
             record["verdict"] = verdict
+        if forwarded is not None:
+            # enforce mode rewrote the frame; "raw" stays the ORIGINAL
+            # bytes (ADR-001) and "forwarded" is what the agent received.
+            record["forwarded"] = forwarded.rstrip("\r\n")
         self._emit(record)
 
     def close(self) -> None:

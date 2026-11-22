@@ -1,0 +1,130 @@
+"""Secret patterns + span masking (M3).
+
+Two jobs:
+  1. REDACTION_PATTERNS — high-confidence secret formats found in tool
+     results (AWS keys, GitHub tokens, JWTs, Bearer headers).
+  2. apply_redactions — rewrite a parsed JSON-RPC response so flagged
+     spans become [REDACTED], across ALL text content parts, keeping the
+     span math consistent with the scanner's view of the text
+     (parts joined by "\n", non-text parts contributing no offsets).
+
+Span model: the scanner sees ONE concatenated string (proxy._result_text).
+apply_redactions maps global spans back to per-part local spans and applies
+replacements last-to-first so earlier offsets stay valid. If any masking
+happened, result.structuredContent is REMOVED — fastmcp mirrors the full
+text there, so keeping it would re-leak everything we just masked
+(fail-closed; verified against Lab 01 responses).
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+REDACT_MARKER = "[REDACTED]"
+
+# (start, end, label) positions in the scanner's concatenated text
+Span = tuple[int, int, str]
+
+
+@dataclass(frozen=True)
+class RedactionPattern:
+    kind: str
+    description: str
+    pattern: re.Pattern[str]
+
+
+def _pat(kind: str, description: str, source: str) -> RedactionPattern:
+    return RedactionPattern(kind=kind, description=description, pattern=re.compile(source))
+
+
+REDACTION_PATTERNS: list[RedactionPattern] = [
+    _pat("aws-access-key", "AWS access key ID", r"\bAKIA[0-9A-Z]{16}\b"),
+    _pat(
+        "github-token",
+        "GitHub token (ghp_/gho_/ghs_/ghu_/ghr_)",
+        r"\bgh[pousr]_[A-Za-z0-9]{36,255}\b",
+    ),
+    _pat(
+        "jwt",
+        "JSON Web Token (three base64url segments)",
+        r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{8,}\b",
+    ),
+    _pat(
+        "bearer-token",
+        "Authorization Bearer header value",
+        r"\bBearer\s+[A-Za-z0-9._~+/=-]{20,}\b",
+    ),
+]
+
+
+def merge_spans(spans: list[Span]) -> list[Span]:
+    """Merge overlapping/adjacent spans (first label wins)."""
+    if not spans:
+        return []
+    spans = sorted(spans)
+    out = [spans[0]]
+    for start, end, label in spans[1:]:
+        last = out[-1]
+        if start <= last[1]:
+            out[-1] = (last[0], max(last[1], end), last[2])
+        else:
+            out.append((start, end, label))
+    return out
+
+
+def apply_redactions(doc: dict, hits, redactions) -> bool:
+    """Mask flagged spans inside doc["result"]["content"][*].text, in place.
+
+    `hits` are attack-rule hits (REDACT verdicts strip the flagged
+    phrases); `redactions` are secret hits. Both are Hit objects with
+    global (start, end) spans over the scanner's concatenated text.
+
+    Returns True if anything was modified.
+    """
+    spans = merge_spans(
+        [(h.span[0], h.span[1], "attack-phrase") for h in hits]
+        + [(r.span[0], r.span[1], r.rule) for r in redactions]
+    )
+    if not spans:
+        return False
+
+    result = doc.get("result")
+    if not isinstance(result, dict):
+        return False
+    content = result.get("content")
+    if not isinstance(content, list):
+        return False
+
+    changed = False
+    offset = 0
+    for item in content:
+        if not (
+            isinstance(item, dict)
+            and item.get("type") == "text"
+            and isinstance(item.get("text"), str)
+        ):
+            continue  # non-text parts: no offset contribution, never modified
+        text = item["text"]
+        part_start, part_end = offset, offset + len(text)
+        offset = part_end + 1  # +1 = the "\n" join used by proxy._result_text
+
+        local = [
+            (max(s, part_start) - part_start, min(e, part_end) - part_start, label)
+            for (s, e, label) in spans
+            if s < part_end and e > part_start
+        ]
+        if not local:
+            continue
+        for ls, le, _label in sorted(local, reverse=True):
+            if ls < 0 or le > len(text) or ls >= le:
+                continue
+            text = text[:ls] + REDACT_MARKER + text[le:]
+            changed = True
+        item["text"] = text
+
+    if changed:
+        # structuredContent mirrors the same text (fastmcp) — drop it or
+        # the payload re-leaks through the mirror.
+        result.pop("structuredContent", None)
+    return changed
