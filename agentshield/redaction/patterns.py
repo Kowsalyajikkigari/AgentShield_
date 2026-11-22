@@ -10,10 +10,16 @@ Two jobs:
 
 Span model: the scanner sees ONE concatenated string (proxy._result_text).
 apply_redactions maps global spans back to per-part local spans and applies
-replacements last-to-first so earlier offsets stay valid. If any masking
-happened, result.structuredContent is REMOVED — fastmcp mirrors the full
-text there, so keeping it would re-leak everything we just masked
-(fail-closed; verified against Lab 01 responses).
+replacements last-to-first so earlier offsets stay valid.
+
+structuredContent: fastmcp mirrors the full tool text there, so a kept
+mirror would re-leak everything we just masked. Strict clients (mcp SDK)
+VALIDATE that tools with an output schema return structuredContent, so
+dropping it outright breaks them. Strategy (fail-closed both ways):
+  - if the mirror is exactly the original text (fastmcp's convention:
+    {"result": "<full text>"}), rewrite the mirror to the REDACTED text
+    — client validation passes, and the mirror equals what the agent sees;
+  - any other mirror shape is dropped — we can't vouch for its content.
 """
 
 from __future__ import annotations
@@ -98,6 +104,12 @@ def apply_redactions(doc: dict, hits, redactions) -> bool:
 
     changed = False
     offset = 0
+    original_text = "\n".join(
+        item["text"]
+        for item in content
+        if isinstance(item, dict) and item.get("type") == "text"
+        and isinstance(item.get("text"), str)
+    )
     for item in content:
         if not (
             isinstance(item, dict)
@@ -124,7 +136,24 @@ def apply_redactions(doc: dict, hits, redactions) -> bool:
         item["text"] = text
 
     if changed:
-        # structuredContent mirrors the same text (fastmcp) — drop it or
-        # the payload re-leaks through the mirror.
-        result.pop("structuredContent", None)
+        # structuredContent mirrors the same text (fastmcp) — a kept mirror
+        # would re-leak. Strict clients (mcp SDK) REQUIRE structuredContent
+        # when the tool has an output schema, so:
+        #   mirror == original text  -> rewrite it to the redacted text
+        #   anything else            -> drop it (can't vouch for its content)
+        sc = result.get("structuredContent")
+        if isinstance(sc, dict) and len(sc) == 1:
+            (key, value), = sc.items()
+            if isinstance(value, str) and value == original_text:
+                redacted_text = "\n".join(
+                    item["text"]
+                    for item in content
+                    if isinstance(item, dict) and item.get("type") == "text"
+                    and isinstance(item.get("text"), str)
+                )
+                result["structuredContent"] = {key: redacted_text}
+            else:
+                result.pop("structuredContent", None)
+        else:
+            result.pop("structuredContent", None)
     return changed

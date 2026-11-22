@@ -40,6 +40,7 @@ import threading
 from datetime import datetime, timezone
 
 from ..detection.scanner import ALLOW, BLOCK, REDACT, Verdict, decide, scan
+from ..redaction import apply_redactions
 from ..policy import DEFAULT_POLICY, Policy
 from ..policy.policy import _tool_violation_hit
 from ..recorder.trace import TraceRecorder

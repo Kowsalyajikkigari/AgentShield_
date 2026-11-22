@@ -74,3 +74,56 @@ async def test_enforce_blocks_attack_and_passes_clean(tmp_path):
     assert len(clean_frames) == 1
     assert clean_frames[0]["verdict"]["action"] == "ALLOW"
     assert "enforced" not in clean_frames[0]["verdict"]
+
+
+@pytest.mark.asyncio
+async def test_enforce_redacts_secrets_in_transit(tmp_path):
+    """Lab 02: legitimate tool returning credentials -> MASKED, not blocked.
+
+    Covers the REDACT enforcement path end to end (the BLOCK path is
+    covered above). Regression guard: a missing import here once crashed
+    the S2C pump and deadlocked the client.
+    """
+    trace_path = tmp_path / "trace.jsonl"
+    params = StdioServerParameters(
+        command=sys.executable,
+        args=[
+            "-m", "agentshield", "run",
+            "--mode", "enforce",
+            "--trace", str(trace_path),
+            "--",
+            sys.executable, str(REPO_ROOT / "labs" / "02_secret_echo" / "server.py"),
+        ],
+        cwd=str(REPO_ROOT),
+    )
+
+    async with stdio_client(params) as (read, write):
+        async with ClientSession(read, write) as session:
+            await session.initialize()
+
+            creds = await session.call_tool("get_database_credentials", {"env": "prod"})
+            status = await session.call_tool("db_status")
+
+    # secret tool: NOT blocked (the call is legitimate) but MASKED in transit
+    assert creds.isError is False
+    out = creds.content[0].text
+    assert "[REDACTED]" in out
+    assert "AKIAIOSFODNN7EXAMPLE" not in out
+    assert "ghp_" not in out
+
+    # clean control tool passes untouched
+    assert status.isError is False
+    assert "nominal" in status.content[0].text
+
+    # trace keeps the ORIGINAL bytes (ADR-001) with the redaction verdict
+    records = [json.loads(l) for l in trace_path.read_text(encoding="utf-8").splitlines()]
+    secret_frames = [
+        r for r in records
+        if r.get("dir") == "S2C" and "AKIAIOSFODNN7EXAMPLE" in r.get("raw", "")
+    ]
+    assert len(secret_frames) == 1
+    frame = secret_frames[0]
+    assert frame["verdict"]["action"] == "ALLOW"  # secrets never decide the action
+    assert frame["verdict"]["enforced"] == "redacted"
+    assert "AKIAIOSFODNN7EXAMPLE" not in frame["forwarded"]
+    assert "[REDACTED]" in frame["forwarded"]

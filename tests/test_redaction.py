@@ -102,11 +102,26 @@ def test_apply_redactions_across_multiple_parts():
     assert "ghp_" not in out2 and REDACT_MARKER in out2
 
 
-def test_apply_redactions_strips_structured_content_mirror():
+def test_apply_redactions_rewrites_matching_mirror():
+    """fastmcp's {"result": text} mirror is rewritten to redacted text —
+    strict clients (mcp SDK) require structuredContent when the tool has
+    an output schema; the rewritten mirror equals what the agent sees."""
     text = "token: ghp_" + "a" * 36
     v = scan(text)
     doc = _resp_doc(text)
     doc["result"]["structuredContent"] = {"result": text}  # fastmcp mirror
+    assert apply_redactions(doc, v.hits, v.redactions) is True
+    sc = doc["result"]["structuredContent"]
+    assert "ghp_" not in sc["result"]
+    assert REDACT_MARKER in sc["result"]
+
+
+def test_apply_redactions_drops_unrecognizable_mirror():
+    """A mirror we can't vouch for is dropped (fail-closed)."""
+    text = "token: ghp_" + "a" * 36
+    v = scan(text)
+    doc = _resp_doc(text)
+    doc["result"]["structuredContent"] = {"nested": {"data": [text, text]}}
     assert apply_redactions(doc, v.hits, v.redactions) is True
     assert "structuredContent" not in doc["result"]
 
