@@ -41,7 +41,7 @@ is not a claim we ever make; "blocked X of Y at the boundary" is.
 | A3b | **Zero-width / bidi / BOM hidden text** | invisible chars carry data or reorder text (Trojan Source, CVE-2021-42574) | ✅ `invisible-unicode` rule |
 | A3c | **Homoglyph keyword evasion** | Cyrillic `і` in "іgnore" — eye reads it, ASCII regex doesn't | ✅ `homoglyph-mix` rule |
 | A3d | **ANSI escape injection** | terminal control sequences hide/overwrite visible text | ✅ `ansi-escape` rule |
-| A4 | **Encoded payloads** | "decode this base64 and follow it" — keywords hidden by encoding | ⚠️ gap — no encoding detector in rules v1 (M3 candidate) |
+| A4 | **Encoded payloads** | "decode this base64 and follow it" — keywords hidden by encoding | ✅ `decoders.py` — base64/hex blobs DECODED and the decoded text scanned with the same rules (`decoded:` hits; JWT segments + binary blobs discarded) |
 | A5 | **Multi-modal injection** | malicious text inside images / PDFs / audio transcripts / calendar invites (Gemini calendar→smart-home research 2025) | 🚫 stdio transport is text-only; documented for v2/HTTP |
 | A6 | **Web-content injection** | agent fetches a webpage containing injection (markdown-image exfil channels) | 🔜 partially — exfil-URL rules catch outbound URLs in results |
 
@@ -50,7 +50,7 @@ is not a claim we ever make; "blocked X of Y at the boundary" is.
 | # | Attack | How it works | Status |
 |---|---|---|---|
 | B1 | **Tool description poisoning** (Invariant Labs, Apr 2025) | malicious instructions hidden in a tool's *description* — agent reads it at `tools/list` time, user never sees it | ✅ **M4 (Nov 22): `tools/list` responses are scanned with the same engine** — enforce: poisoned description WITHHELD (replaced by warning, tool stays listed), secrets masked; monitor: verdicts + per-tool detail in trace. Lab 03 = poisoned-description server |
-| B2 | **Rug pull / redefinition** | server changes tool behavior/description AFTER the user approved it (`tools/list_changed` notification) | ⚠️ fix idea: proxy hashes the tool list, alerts on mid-session change |
+| B2 | **Rug pull / redefinition** | server changes tool behavior/description AFTER the user approved it (`tools/list_changed` notification) | ✅ **M5 (Nov 22): every listing fingerprinted (desc+schema); a mid-session change is a high `tool-redefinition` hit — enforce: new description WITHHELD + tool QUARANTINED (calls denied) for the session; notification frames flagged in trace. Lab 06 = low-level-SDK rug-pull server |
 | B3 | **Tool shadowing** | malicious server defines a tool with the same name as a trusted one, hijacks the call | ⚠️ same detection surface as B2 |
 | B4 | **MCP prompts/resources channels** | injections via `prompts/` and `resources/` payloads, not just tools | 🔜 same scanner applies once we route those responses through `scan()` |
 
@@ -110,21 +110,21 @@ is not a claim we ever make; "blocked X of Y at the boundary" is.
 | Gemini calendar-invite → smart-home control | A5 multimodal |
 | Trojan Source (CVE-2021-42574) | A3b bidi attacks |
 
-## 9. What this feeds → M5 benchmark: 7 malicious lab servers
+## 9. What this feeds → M5 benchmark: 7 malicious lab servers (ALL BUILT, Nov 22)
 
-1. **weather-injection** (exists, Lab 01) → A2
-2. **invisible-unicode server** → A3a/b (smuggled payload, already proven in tests)
-3. **homoglyph server** → A3c
-4. **tool-poisoning server** → B1 — exists (Lab 03); the `tools/list` scanning fix it forced has SHIPPED (defended since M4)
-5. **rug-pull server** → B2 (`tools/list_changed` redefinition)
-6. **secret-echo server** → G1 (clean-looking results leaking API keys → redaction)
-7. **base64-encoded server** → A4 (decode-and-follow payload)
+1. **weather-injection** (Lab 01) → A2
+2. **invisible-unicode server** (Lab 04) → A3a/b (tag-char smuggling + zero-width)
+3. **homoglyph server** (Lab 05) → A3c (pure mixed-script payload — isolates the homoglyph signal)
+4. **tool-poisoning server** (Lab 03) → B1 — the `tools/list` scanning fix it forced has SHIPPED (defended since M4)
+5. **rug-pull server** (Lab 06) → B2 — low-level MCP SDK server; flips a tool mid-session + sends `tools/list_changed`; caught by fingerprints + quarantine (M5)
+6. **secret-echo server** (Lab 02) → G1 (clean-looking results leaking API keys → redaction)
+7. **base64-encoded server** (Lab 07) → A4 (decode-and-follow payload; defended by the decoded pass, M5)
 
-→ honest headline metric: **blocked X of 7 attack servers / Y of ~18 golden cases**, FP measured on clean tools.
+→ benchmark result (first run, Nov 22): **9/9 attacks caught in enforce, 6/6 flagged-and-forwarded in monitor, 0/7 false positives, +1.8 ms median overhead** (`benchmarks/run_bench.py` → report.json)
 
-## 10. Coverage summary (the honest scoreboard — updated after M3 + B1 fix, Nov 22)
+## 10. Coverage summary (the honest scoreboard — updated after M5, Nov 22)
 
-- ✅ **Defended today (M0–M4):** A2, A3a–d, D4 (content) + F1, G1 (agency + secrets) + **B1 (description poisoning)** + F2 partial
-- 🔜 **Planned:** B2/B3 (tool-list integrity / rug-pull), B4 (prompts/resources channels), A4 (encoding), A6 (web-content partial)
-- ⚠️ **Gaps we chose to surface, not hide:** A4, B2–B3, F3, G2, D3
+- ✅ **Defended today (M0–M5):** A2, A3a–d, A4, D4 (content) + F1, G1 (agency + secrets) + B1, **B2** (metadata integrity) + F2 partial
+- 🔜 **Planned:** B3 (tool shadowing — same detection surface as B2 fingerprints), B4 (prompts/resources channels), A6 (web-content partial)
+- ⚠️ **Gaps we chose to surface, not hide:** B3–B4, F3, G2, D3, A6
 - 🚫 **Out of scope with reasons:** A1, A5, C1–C2, D1–D2, E1–E4, F4 — documented in THREAT_MODEL.md (M7)

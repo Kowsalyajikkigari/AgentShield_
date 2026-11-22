@@ -65,14 +65,18 @@ benchmark of malicious servers."
 | Malicious MCP server + client demonstrating prompt injection via tool results | ✅ Working (Lab 01, verified) |
 | Uses real MCP protocol: stdio, JSON-RPC, tool discovery/calls | ✅ Working |
 | Architecture & 6-week plan documented | ✅ Done |
-| Proxy intercepting agent↔tool traffic | 🚧 In progress |
-| Injection detection, YAML policies, redaction, recording | 🚧 Planned |
-| Benchmark with measured defense rate | 🚧 Planned |
+| Proxy intercepting agent↔tool traffic | ✅ Working (stdio, 3 modes, lifecycle tests) |
+| Injection detection (rules + hidden-text + encoded-payload passes) | ✅ Working |
+| YAML policies, secret redaction in transit | ✅ Working |
+| Tool-description poisoning (B1) + rug-pull (B2) defenses | ✅ Working (listings scanned + fingerprinted, quarantine) |
+| Full session recording (JSONL traces, original bytes + verdicts) | ✅ Working |
+| Benchmark with measured defense rate | ✅ **9/9 attacks caught, 0/7 FP, +1.8 ms median** |
+| Packaging + CI (pyproject, GitHub Actions) | 🚧 Next (M6, target Dec 5–7) |
 
-If asked "how far along is it?": "The attack demo is done and verified over the
-real protocol; I'm currently building the proxy layer, and the plan is to
-publish defense-rate numbers from an attack benchmark — the measurement is the
-product."
+If asked "how far along is it?": "All six pillars work end-to-end over the real
+MCP protocol, and the benchmark suite measures it — 9 of 9 attack servers
+caught with zero false positives and about 2 ms overhead. What remains before
+the public v0.1.0 is packaging, CI, and docs (target Dec 13)."
 
 ## 5. Skills / keywords this project demonstrates
 
