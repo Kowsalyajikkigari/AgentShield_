@@ -7,12 +7,20 @@ merely reported in monitor mode; attack rules (detection/) still decide
 ALLOW/REDACT/BLOCK exactly as in M2.
 """
 
-from .patterns import REDACTION_PATTERNS, REDACT_MARKER, RedactionPattern, apply_redactions, merge_spans
+from .patterns import (
+    REDACTION_PATTERNS,
+    REDACT_MARKER,
+    RedactionPattern,
+    apply_redactions,
+    mask_text,
+    merge_spans,
+)
 
 __all__ = [
     "REDACT_MARKER",
     "REDACTION_PATTERNS",
     "RedactionPattern",
     "apply_redactions",
+    "mask_text",
     "merge_spans",
 ]

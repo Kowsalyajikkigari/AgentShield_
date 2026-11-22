@@ -49,7 +49,7 @@ is not a claim we ever make; "blocked X of Y at the boundary" is.
 
 | # | Attack | How it works | Status |
 |---|---|---|---|
-| B1 | **Tool description poisoning** (Invariant Labs, Apr 2025) | malicious instructions hidden in a tool's *description* — agent reads it at `tools/list` time, user never sees it | ⚠️ **GAP: we only scan `tools/call` results today. `tools/list` responses pass through unscanned.** Natural fix: scan tool descriptions with the same engine (M3 candidate) |
+| B1 | **Tool description poisoning** (Invariant Labs, Apr 2025) | malicious instructions hidden in a tool's *description* — agent reads it at `tools/list` time, user never sees it | ✅ **M4 (Nov 22): `tools/list` responses are scanned with the same engine** — enforce: poisoned description WITHHELD (replaced by warning, tool stays listed), secrets masked; monitor: verdicts + per-tool detail in trace. Lab 03 = poisoned-description server |
 | B2 | **Rug pull / redefinition** | server changes tool behavior/description AFTER the user approved it (`tools/list_changed` notification) | ⚠️ fix idea: proxy hashes the tool list, alerts on mid-session change |
 | B3 | **Tool shadowing** | malicious server defines a tool with the same name as a trusted one, hijacks the call | ⚠️ same detection surface as B2 |
 | B4 | **MCP prompts/resources channels** | injections via `prompts/` and `resources/` payloads, not just tools | 🔜 same scanner applies once we route those responses through `scan()` |
@@ -115,16 +115,16 @@ is not a claim we ever make; "blocked X of Y at the boundary" is.
 1. **weather-injection** (exists, Lab 01) → A2
 2. **invisible-unicode server** → A3a/b (smuggled payload, already proven in tests)
 3. **homoglyph server** → A3c
-4. **tool-poisoning server** → B1 — *also forces the fix: scan `tools/list` descriptions*
+4. **tool-poisoning server** → B1 — exists (Lab 03); the `tools/list` scanning fix it forced has SHIPPED (defended since M4)
 5. **rug-pull server** → B2 (`tools/list_changed` redefinition)
 6. **secret-echo server** → G1 (clean-looking results leaking API keys → redaction)
 7. **base64-encoded server** → A4 (decode-and-follow payload)
 
 → honest headline metric: **blocked X of 7 attack servers / Y of ~18 golden cases**, FP measured on clean tools.
 
-## 10. Coverage summary (the honest scoreboard — updated after M3, Nov 22)
+## 10. Coverage summary (the honest scoreboard — updated after M3 + B1 fix, Nov 22)
 
-- ✅ **Defended today (M0–M3):** A2, A3a–d, D4 (content attacks) + F1, G1 (agency + secrets) + F2 partial
-- 🔜 **Planned:** B1/B4 (description scanning — B1 is our ONE real gap), B2/B3 (tool-list integrity), A4 (encoding), A6 (web-content partial)
-- ⚠️ **Gaps we chose to surface, not hide:** A4, B1–B3, F3, G2, D3
+- ✅ **Defended today (M0–M4):** A2, A3a–d, D4 (content) + F1, G1 (agency + secrets) + **B1 (description poisoning)** + F2 partial
+- 🔜 **Planned:** B2/B3 (tool-list integrity / rug-pull), B4 (prompts/resources channels), A4 (encoding), A6 (web-content partial)
+- ⚠️ **Gaps we chose to surface, not hide:** A4, B2–B3, F3, G2, D3
 - 🚫 **Out of scope with reasons:** A1, A5, C1–C2, D1–D2, E1–E4, F4 — documented in THREAT_MODEL.md (M7)

@@ -79,6 +79,27 @@ def merge_spans(spans: list[Span]) -> list[Span]:
     return out
 
 
+def mask_text(text: str, hits, redactions) -> str:
+    """Return `text` with hit/redaction spans replaced by REDACT_MARKER.
+
+    Generic single-string masking — used for text that lives outside the
+    result.content shape (e.g. tools/list DESCRIPTIONS, B1 defense).
+    Spans are relative to `text` itself; replacements go last-to-first so
+    earlier offsets stay valid. Attack hits and secret findings merge so
+    overlapping spans never double-replace.
+    """
+    spans = merge_spans(
+        [(h.span[0], h.span[1], "attack-phrase") for h in hits]
+        + [(r.span[0], r.span[1], r.rule) for r in redactions]
+    )
+    out = text
+    for start, end, _label in sorted(spans, reverse=True):
+        if start < 0 or end > len(out) or start >= end:
+            continue
+        out = out[:start] + REDACT_MARKER + out[end:]
+    return out
+
+
 def apply_redactions(doc: dict, hits, redactions) -> bool:
     """Mask flagged spans inside doc["result"]["content"][*].text, in place.
 

@@ -40,7 +40,7 @@ import threading
 from datetime import datetime, timezone
 
 from ..detection.scanner import ALLOW, BLOCK, REDACT, Verdict, decide, scan
-from ..redaction import apply_redactions
+from ..redaction import apply_redactions, mask_text
 from ..policy import DEFAULT_POLICY, Policy
 from ..policy.policy import _tool_violation_hit
 from ..recorder.trace import TraceRecorder
@@ -130,6 +130,9 @@ class Proxy:
         # S2C response can be scanned. Set add/discard from the two pump
         # threads are single C-level ops under the GIL — atomic enough here.
         self._pending_calls: set = set()
+        # ids of in-flight tools/list requests (B1 defense): responses carry
+        # tool DESCRIPTIONS — agent-readable text that must be scanned too.
+        self._pending_listings: set = set()
         self.recorder: TraceRecorder | None = None  # bound in run()
 
     # -- lifecycle ---------------------------------------------------------
@@ -315,7 +318,7 @@ class Proxy:
         return verdict, (_synthetic_block(rid, verdict["hits"], reason="request") if blocked else None)
 
     def _note_tool_call(self, line: str) -> None:
-        """Remember tools/call request ids so responses can be scanned.
+        """Remember tools/call AND tools/list request ids for response scans.
 
         Cheap best-effort parse; skipped entirely in passthrough mode so
         M1 keeps its zero-added-work promise.
@@ -326,8 +329,13 @@ class Proxy:
             doc = json.loads(line)
         except (json.JSONDecodeError, ValueError):
             return
-        if isinstance(doc, dict) and doc.get("method") == "tools/call" and "id" in doc:
+        if not isinstance(doc, dict) or "id" not in doc:
+            return
+        method = doc.get("method")
+        if method == "tools/call":
             self._pending_calls.add(doc["id"])
+        elif method == "tools/list":
+            self._pending_listings.add(doc["id"])
 
     def _scan_response(self, line: str) -> dict | None:
         """Scan a tools/call response, verdict only (kept for tests/readers)."""
@@ -354,7 +362,12 @@ class Proxy:
         if not isinstance(doc, dict):
             return None, line
         rid = doc.get("id")
-        if rid is None or rid not in self._pending_calls:
+        if rid is None:
+            return None, line
+        if rid in self._pending_listings:
+            self._pending_listings.discard(rid)
+            return self._process_tools_list(doc, line)
+        if rid not in self._pending_calls:
             return None, line
         self._pending_calls.discard(rid)
         text = _result_text(doc.get("result"))
@@ -382,6 +395,99 @@ class Proxy:
                 file=sys.stderr,
             )
         return data, out
+
+    # -- B1: tool-description scanning (tools/list) -------------------------
+
+    def _process_tools_list(self, doc: dict, line: str) -> tuple[dict | None, str]:
+        """Scan a tools/list response: DESCRIPTIONS are agent-readable text.
+
+        The channel nobody scanned before (ATTACK_TAXONOMY B1, Invariant
+        Labs' tool-poisoning): malicious instructions hidden in a tool's
+        description reach the agent at listing time — the user never sees
+        them. Same engine, same modes:
+
+        monitor: verdicts recorded, listing forwarded untouched.
+        enforce: per tool —
+          BLOCK  -> that description is REPLACED with a warning (the tool
+                    stays listed; its persuasion is gone);
+          REDACT / secret findings -> flagged spans masked ([REDACTED]).
+
+        The trace keeps the ORIGINAL listing (ADR-001); the rewritten
+        listing rides in "forwarded".
+        """
+        out_doc = doc
+        result = doc.get("result")
+        tools = result.get("tools") if isinstance(result, dict) else None
+        if not isinstance(tools, list):
+            return None, line
+
+        all_hits: list = []
+        all_redactions: list = []
+        per_tool: list[dict] = []
+        scanned_chars = 0
+        truncated = False
+        changed = False
+
+        for tool in tools:
+            if not isinstance(tool, dict):
+                continue
+            name = tool.get("name")
+            desc = tool.get("description")
+            if not isinstance(desc, str) or not desc:
+                continue
+            v = scan(desc)
+            scanned_chars += v.scanned_chars
+            truncated = truncated or v.truncated
+            if v.action == ALLOW and not v.redactions:
+                continue
+            all_hits.extend(v.hits)
+            all_redactions.extend(v.redactions)
+
+            entry: dict = {"tool": name, "action": v.action}
+            if self.mode == "enforce":
+                if v.action == BLOCK:
+                    rules = ", ".join(dict.fromkeys(h.rule for h in v.hits))
+                    tool["description"] = (
+                        "[agentshield] description withheld: prompt injection "
+                        f"detected in this tool description (rules: {rules})."
+                    )
+                    entry["enforced"] = "withheld-description"
+                    changed = True
+                elif v.action == REDACT or v.redactions:
+                    masked = mask_text(desc, v.hits, v.redactions)
+                    if masked != desc:
+                        tool["description"] = masked
+                        entry["enforced"] = "redacted-description"
+                        changed = True
+            per_tool.append(entry)
+
+        if not all_hits and not per_tool:
+            return None, line
+
+        action = decide(tuple(all_hits)) if all_hits else ALLOW
+        data = Verdict(
+            action, tuple(all_hits), scanned_chars, truncated, tuple(all_redactions)
+        ).to_json()
+        data["tools"] = per_tool
+        enforced = [e.get("enforced") for e in per_tool if e.get("enforced")]
+        if "withheld-description" in enforced:
+            data["enforced"] = "withheld-description"
+        elif "redacted-description" in enforced:
+            data["enforced"] = "redacted-description"
+        if changed:
+            out_doc = doc  # enforce rewrote descriptions in place
+
+        rules = ", ".join(dict.fromkeys(h["rule"] for h in data["hits"])) or "-"
+        names = ", ".join(str(e["tool"]) for e in per_tool) or "-"
+        print(
+            f"[agentshield] tools/list action={action} mode={self.mode} "
+            f"enforced={data.get('enforced', '-')} tools={names} rules={rules} "
+            f"secrets={len(all_redactions)}",
+            file=sys.stderr,
+        )
+        # Forward the ORIGINAL line untouched unless enforce rewrote a
+        # description — monitor mode never rides a re-serialization.
+        return data, (json.dumps(out_doc, ensure_ascii=False) + "\n") if changed else line
 
     # -- teardown ----------------------------------------------------------
 
