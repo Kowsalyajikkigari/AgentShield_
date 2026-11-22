@@ -15,23 +15,49 @@ Design (ADR-001, line-based forwarding core):
 
 Malformed-line policy (ADR-001 obligation, M1 form): never crash, never
 drop in passthrough — record the line marked "malformed" and forward it.
-Drop/repair behavior arrives with the semantic layer (M2).
+Drop/repair behavior arrives with the semantic layer (M3, enforce mode).
 
-M1 scope: forward untouched (passthrough). The --mode flag exists from day
-one per ADR-001; monitor/enforce wire in at M2/M3.
+M2 scope: monitor mode — S2C responses to tools/call are scanned by the
+rules engine (agentshield.detection); each verdict lands on the frame's
+trace record ("verdict": {...}) and non-ALLOW verdicts also print to
+stderr. Traffic is still forwarded UNTOUCHED; block/redact wait for
+enforce mode (M3).
 """
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
 import threading
 from datetime import datetime, timezone
 
+from ..detection.scanner import ALLOW, Verdict, scan
 from ..recorder.trace import TraceRecorder
 
 DEFAULT_TRACE_DIR = "traces"
+
+
+def _result_text(result: object) -> str | None:
+    """Concatenate the text parts of a tools/call result (best-effort).
+
+    Returns None when there is nothing to scan (no result, no text
+    content, error payload) — no text means no verdict, frame still flows.
+    """
+    if not isinstance(result, dict):
+        return None
+    parts: list[str] = []
+    content = result.get("content")
+    if isinstance(content, list):
+        for item in content:
+            if (
+                isinstance(item, dict)
+                and item.get("type") == "text"
+                and isinstance(item.get("text"), str)
+            ):
+                parts.append(item["text"])
+    return "\n".join(parts) if parts else None
 
 
 class Proxy:
@@ -56,6 +82,10 @@ class Proxy:
         self._shutting_down = threading.Event()
         self._frames = 0
         self._frames_lock = threading.Lock()
+        # ids of in-flight tools/call requests (monitor mode) so the matching
+        # S2C response can be scanned. Set add/discard from the two pump
+        # threads are single C-level ops under the GIL — atomic enough here.
+        self._pending_calls: set = set()
         self.recorder: TraceRecorder | None = None  # bound in run()
 
     # -- lifecycle ---------------------------------------------------------
@@ -128,6 +158,7 @@ class Proxy:
             for line in sys.stdin:
                 if self.recorder:
                     self.recorder.frame("C2S", line)
+                self._note_tool_call(line)
                 self._bump_frames()
                 if not self._shutting_down.is_set():
                     assert child.stdin is not None
@@ -143,10 +174,11 @@ class Proxy:
         try:
             assert child.stdout is not None
             for line in child.stdout:
+                verdict = self._scan_response(line)
                 if self.recorder:
-                    self.recorder.frame("S2C", line)
+                    self.recorder.frame("S2C", line, verdict=verdict)
                 self._bump_frames()
-                sys.stdout.write(line)
+                sys.stdout.write(line)  # monitor NEVER modifies traffic
                 sys.stdout.flush()
         except (ValueError, OSError):
             pass
@@ -160,6 +192,54 @@ class Proxy:
                 sys.stderr.flush()
         except (ValueError, OSError):
             pass
+
+    # -- monitor-mode scanning (M2) ----------------------------------------
+
+    def _note_tool_call(self, line: str) -> None:
+        """Remember tools/call request ids so responses can be scanned.
+
+        Cheap best-effort parse; skipped entirely in passthrough mode so
+        M1 keeps its zero-added-work promise.
+        """
+        if self.mode == "passthrough":
+            return
+        try:
+            doc = json.loads(line)
+        except (json.JSONDecodeError, ValueError):
+            return
+        if isinstance(doc, dict) and doc.get("method") == "tools/call" and "id" in doc:
+            self._pending_calls.add(doc["id"])
+
+    def _scan_response(self, line: str) -> dict | None:
+        """Scan a tools/call response (monitor mode). Returns verdict JSON.
+
+        Returns None for anything that is not a response to a tracked
+        tools/call request — those frames are forwarded with no verdict.
+        """
+        if self.mode == "passthrough":
+            return None
+        try:
+            doc = json.loads(line)
+        except (json.JSONDecodeError, ValueError):
+            return None
+        if not isinstance(doc, dict):
+            return None
+        rid = doc.get("id")
+        if rid is None or rid not in self._pending_calls:
+            return None
+        self._pending_calls.discard(rid)
+        text = _result_text(doc.get("result"))
+        if text is None:
+            return None
+        verdict: Verdict = scan(text)
+        data = verdict.to_json()
+        if data["action"] != ALLOW:
+            rules = ", ".join(dict.fromkeys(hit["rule"] for hit in data["hits"]))
+            print(
+                f"[agentshield] verdict id={rid} action={data['action']} rules={rules}",
+                file=sys.stderr,
+            )
+        return data
 
     # -- teardown ----------------------------------------------------------
 

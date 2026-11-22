@@ -35,7 +35,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--mode",
         choices=["passthrough", "monitor", "enforce"],
         default="passthrough",
-        help="passthrough: forward untouched (default). monitor/enforce land in M2/M3.",
+        help=(
+            "passthrough: forward untouched (default). "
+            "monitor: scan tools/call results, record verdicts (traffic untouched). "
+            "enforce: block/redact — lands in M3."
+        ),
     )
     run.add_argument(
         "--trace",

@@ -6,7 +6,11 @@ a session is live. Format (M1):
     {"ts": ..., "event": "session_start", "argv": [...], "pid": 12345}
     {"ts": ..., "dir": "C2S", "type": "request", "id": 1,
      "method": "tools/list", "raw": "..."}
+    {"ts": ..., "dir": "S2C", "type": "response", "id": 2, "raw": "...",
+     "verdict": {"action": "BLOCK", "engine": "rules-v1", "hits": [...]}}
     {"ts": ..., "event": "session_end", "exit_code": 0, "frames": 9}
+
+"verdict" appears only in monitor mode (M2), only on tools/call responses.
 
 The JSON-RPC metadata (type / id / method) is extracted best-effort for
 quick scanning — a line that is not valid JSON is still recorded, marked
@@ -90,10 +94,12 @@ class TraceRecorder:
             }
         )
 
-    def frame(self, direction: str, raw: str) -> None:
+    def frame(self, direction: str, raw: str, verdict: dict | None = None) -> None:
         record: dict = {"ts": _now_iso(), "dir": direction}
         record.update(_describe(raw))
         record["raw"] = raw.rstrip("\r\n")
+        if verdict is not None:
+            record["verdict"] = verdict
         self._emit(record)
 
     def close(self) -> None:

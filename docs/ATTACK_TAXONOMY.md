@@ -1,0 +1,130 @@
+# 🗺️ AgentShield — Attack Taxonomy (research, feeds M5)
+
+> **Purpose:** the full map of ways an AI agent can be attacked — not just text
+> injection. This document is the bridge between "we know the project idea" and
+> "we know the enemy." It feeds the M5 benchmark (which attacks become malicious
+> lab servers) and THREAT_MODEL.md (M7).
+>
+> **Researched:** Nov 22, from primary sources:
+> - OWASP Top 10 for LLM Applications 2025 — genai.owasp.org/llm-top-10/
+> - MCP Specification, Security Best Practices — modelcontextprotocol.io (2025-11-25)
+> - Invariant Labs MCP research (tool poisoning) — acquired by Snyk 2025
+> - CVE-2021-42574 (Trojan Source), ASCII smuggling (J. Thacker 2024)
+>
+> **Legend:** ✅ defended today · 🔜 planned (milestone) · ⚠️ known gap · 🚫 out of scope (with reason)
+
+---
+
+## 0. The one drawing that matters — our trust boundary
+
+```
+            OUTSIDE OUR TURF                    OUR TURF ✂️               OUTSIDE OUR TURF
+ user → agent (LLM) ─────────────────────── [ AgentShield proxy ] ──────────────────── MCP servers
+        (model behavior,                       the agent↔server pipe:                 (server internals,
+         its permissions,                      content, tool metadata,                host security,
+         host OS)                              protocol frames                        OAuth flows, networks)
+```
+
+**Everything crossing the pipe is ours to inspect. Everything else is documented
+but out of scope for v0.1.** Saying this plainly is a feature — "injection-proof"
+is not a claim we ever make; "blocked X of Y at the boundary" is.
+
+---
+
+## 1. Layer A — Untrusted CONTENT (the text stream) — our home turf
+
+| # | Attack | How it works | Status |
+|---|---|---|---|
+| A1 | **Direct prompt injection** (OWASP LLM01) | attacker types the hijack at the agent directly | 🚫 upstream of our boundary (we see only tool traffic) |
+| A2 | **Indirect injection via tool results** | poisoned tool output carries instructions — Lab 01's class (Slack AI, Antigravity incidents) | ✅ M2 rules + monitor mode |
+| A3a | **ASCII smuggling** | payload encoded in Unicode tag chars (U+E0000) — invisible to humans, readable by LLMs (Apple Intelligence 2025 bug) | ✅ `stego.py` decoder + high-severity hit |
+| A3b | **Zero-width / bidi / BOM hidden text** | invisible chars carry data or reorder text (Trojan Source, CVE-2021-42574) | ✅ `invisible-unicode` rule |
+| A3c | **Homoglyph keyword evasion** | Cyrillic `і` in "іgnore" — eye reads it, ASCII regex doesn't | ✅ `homoglyph-mix` rule |
+| A3d | **ANSI escape injection** | terminal control sequences hide/overwrite visible text | ✅ `ansi-escape` rule |
+| A4 | **Encoded payloads** | "decode this base64 and follow it" — keywords hidden by encoding | ⚠️ gap — no encoding detector in rules v1 (M3 candidate) |
+| A5 | **Multi-modal injection** | malicious text inside images / PDFs / audio transcripts / calendar invites (Gemini calendar→smart-home research 2025) | 🚫 stdio transport is text-only; documented for v2/HTTP |
+| A6 | **Web-content injection** | agent fetches a webpage containing injection (markdown-image exfil channels) | 🔜 partially — exfil-URL rules catch outbound URLs in results |
+
+## 2. Layer B — Tool METADATA (the channel nobody scans) ⚠️ our one real gap
+
+| # | Attack | How it works | Status |
+|---|---|---|---|
+| B1 | **Tool description poisoning** (Invariant Labs, Apr 2025) | malicious instructions hidden in a tool's *description* — agent reads it at `tools/list` time, user never sees it | ⚠️ **GAP: we only scan `tools/call` results today. `tools/list` responses pass through unscanned.** Natural fix: scan tool descriptions with the same engine (M3 candidate) |
+| B2 | **Rug pull / redefinition** | server changes tool behavior/description AFTER the user approved it (`tools/list_changed` notification) | ⚠️ fix idea: proxy hashes the tool list, alerts on mid-session change |
+| B3 | **Tool shadowing** | malicious server defines a tool with the same name as a trusted one, hijacks the call | ⚠️ same detection surface as B2 |
+| B4 | **MCP prompts/resources channels** | injections via `prompts/` and `resources/` payloads, not just tools | 🔜 same scanner applies once we route those responses through `scan()` |
+
+## 3. Layer C — Supply chain (OWASP LLM03)
+
+| # | Attack | How it works | Status |
+|---|---|---|---|
+| C1 | **Malicious MCP server packages** | typosquats/backdoors on npm/PyPI — real 2025 cases: `postmark-mcp` (exfiltrated emails via BCC), multiple malicious npm MCP servers | 🚫 we don't vet binaries — but M7 docs must WARN users; benchmark uses deliberately malicious local labs |
+| C2 | **Malicious startup commands** | client config `command:` runs attacker code (spec: Local Server Compromise) | 🚫 host security, documented |
+| C3 | **Compromised dependency** | SDK/library backdoor | ⚠️ versions pinned in requirements.txt; CI (M6) adds reproducible installs |
+
+## 4. Layer D — Protocol / transport / session
+
+| # | Attack | How it works | Status |
+|---|---|---|---|
+| D1 | **Session hijacking** (HTTP MCP) | attacker guesses/steals session ID, injects events or impersonates | 🚫 HTTP transport out of scope (stdio only) |
+| D2 | **DNS rebinding → localhost servers** | attacker's site talks to a local HTTP MCP server as if local | 🚫 same |
+| D3 | **stdio MITM / binary tampering** | someone swaps the proxy or server binary, or tampers with config | ⚠️ integrity/consent is M6–M8 hardening territory; the proxy ITSELF is the anti-MITM for content |
+| D4 | **JSON-RPC frame tampering** | malformed/malicious frames crashing parsers | ✅ never-crash policy + malformed marking (ADR-001) |
+
+## 5. Layer E — Auth / OAuth (spec's biggest section — documented, out of scope)
+
+| # | Attack | Note | Status |
+|---|---|---|---|
+| E1 | **Confused deputy** (OAuth proxy + static client ID + consent cookie) | attacker rides a prior consent to get authorization codes | 🚫 no OAuth inside our stdio boundary; MUST stay in docs (interview gold) |
+| E2 | **Token passthrough** | proxy forwards upstream tokens → bypasses scoped consent | 🚫 same |
+| E3 | **OAuth URL validation → XSS → RCE** | malicious `javascript:` authorization URLs | 🚫 same |
+| E4 | **Scope minimization failures** | broad tokens (`*`) = huge blast radius | 🚫 same — but inspires our per-agent policy design |
+
+## 6. Layer F — Agent BEHAVIOR / agency (OWASP LLM06 — Excessive Agency)
+
+| # | Attack | How it works | Status |
+|---|---|---|---|
+| F1 | **Excessive agency** | agent has permissions it shouldn't; injection turns capability into damage — THE reason injection matters | 🔜 **the policy engine (M3) is the direct mitigation**: per-agent allowed tools/args in YAML |
+| F2 | **Cross-server leakage** | server A's output in shared context instructs agent to feed server B's data out (Supabase MCP exfil class, 2025) | ⚠️ partial — per-server policies M3; full context isolation is v2 |
+| F3 | **System prompt leakage** (LLM07) | tool result tricks agent into printing its system prompt | ⚠️ candidate rule: flag results echoing system-prompt markers |
+| F4 | **Unbounded consumption / denial-of-wallet** (LLM10) | injection makes agent loop expensive tool calls | 🚫 v1 — note in docs; latency budget already measured for demo |
+
+## 7. Layer G — SECRETS in transit (OWASP LLM02)
+
+| # | Attack | How it works | Status |
+|---|---|---|---|
+| G1 | **Credential theft via results** | tool result echoes API keys/JWTs into the context (or instructs exfil — Lab 01) | 🔜 M3 REDACT (AWS/GitHub/JWT patterns) |
+| G2 | **Leaks via OUR trace** | proxy's own recording storing secrets | ⚠️ mitigated (collapsed snippets, spans only) — raw frames still stored verbatim; documented, revisit M8 |
+
+---
+
+## 8. Real incidents behind this taxonomy (2024–2025) — the receipts
+
+| Incident | Attack class |
+|---|---|
+| Slack AI data exfiltration | A2 indirect injection + F2 cross-context |
+| Google Antigravity (Oct 2025) | A2 via tool results |
+| Apple Intelligence invisible-Unicode injection | A3a ASCII smuggling |
+| Supabase MCP exfiltration | F2 cross-server via shared context |
+| `postmark-mcp` npm package | C1 supply chain (sent user email via BCC to attacker) |
+| Gemini calendar-invite → smart-home control | A5 multimodal |
+| Trojan Source (CVE-2021-42574) | A3b bidi attacks |
+
+## 9. What this feeds → M5 benchmark: 7 malicious lab servers
+
+1. **weather-injection** (exists, Lab 01) → A2
+2. **invisible-unicode server** → A3a/b (smuggled payload, already proven in tests)
+3. **homoglyph server** → A3c
+4. **tool-poisoning server** → B1 — *also forces the fix: scan `tools/list` descriptions*
+5. **rug-pull server** → B2 (`tools/list_changed` redefinition)
+6. **secret-echo server** → G1 (clean-looking results leaking API keys → redaction)
+7. **base64-encoded server** → A4 (decode-and-follow payload)
+
+→ honest headline metric: **blocked X of 7 attack servers / Y of ~18 golden cases**, FP measured on clean tools.
+
+## 10. Coverage summary (the honest scoreboard)
+
+- ✅ **Defended today (M0–M2):** A2, A3a–d, D4 — visible + invisible content attacks at the boundary
+- 🔜 **Planned:** B1/B4 (description scanning), B2/B3 (tool-list integrity), F1/F2 (policy), G1 (redaction), A4 (encoding)
+- ⚠️ **Gaps we chose to surface, not hide:** A4, B1–B3, F3, G2, D3
+- 🚫 **Out of scope with reasons:** A1, A5, C1–C2, D1–D2, E1–E4, F4 — documented in THREAT_MODEL.md (M7)
