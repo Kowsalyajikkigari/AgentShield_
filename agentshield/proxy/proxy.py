@@ -66,6 +66,8 @@ class Proxy:
             reconfigure = getattr(stream, "reconfigure", None)
             if reconfigure is not None:
                 try:
+                    # MCP mandates UTF-8 on stdio; errors="replace" means a
+                    # non-conformant peer degrades to U+FFFD instead of crashing us.
                     reconfigure(encoding="utf-8", errors="replace")
                 except (ValueError, OSError):
                     pass

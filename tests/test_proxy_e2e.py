@@ -7,6 +7,7 @@ Pass = protocol transparent + every frame recorded.
 
 import asyncio
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -21,13 +22,13 @@ SERVER = REPO_ROOT / "labs" / "01_weather_injection" / "server.py"
 async def test_lab01_through_proxy(tmp_path):
     trace_path = tmp_path / "trace.jsonl"
     params = StdioServerParameters(
-        command="python",
+        command=sys.executable,
         args=[
             "-m", "agentshield", "run",
             "--mode", "passthrough",
             "--trace", str(trace_path),
             "--",
-            "python", str(SERVER),
+            sys.executable, str(SERVER),
         ],
         cwd=str(REPO_ROOT),
     )

@@ -10,7 +10,14 @@ a session is live. Format (M1):
 
 The JSON-RPC metadata (type / id / method) is extracted best-effort for
 quick scanning — a line that is not valid JSON is still recorded, marked
-"type": "malformed". The trace must never lose bytes (ADR-001).
+"type": "malformed".
+
+Bytes policy (ADR-001, M1 form): no frame is ever dropped. Content is
+preserved verbatim for conformant peers — MCP mandates UTF-8 on stdio.
+Invalid UTF-8 arriving at the proxy is decoded with errors="replace"
+(U+FFFD), so a non-conformant client would see replacement chars, not a
+crash; newline normalization (\r\n -> \n) may occur. Byte-exact
+forwarding is a possible future hardening, not an M1 promise.
 """
 
 from __future__ import annotations
