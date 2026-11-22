@@ -9,7 +9,7 @@
 | M0 ✅ | done | Lab 01 attack demo + frame probe + ADR-001 evidence | attack lands over real MCP; 9 frames captured |
 | **M1 Invisible Proxy** | Nov 13–19 | stdio proxy: spawn child, forward untouched, JSONL trace, `mode` flag | all M1 acceptance criteria (see below) |
 | M2 ✅ | Nov 20–22 (done early) | rule detectors, ALLOW/REDACT/BLOCK verdicts, `monitor` mode wired in, **+ invisible-text defense** (ASCII smuggling, homoglyphs) | Lab 01 attack flagged BLOCK; `forecast` ALLOW; 34 tests green |
-| **M3 Policy + Redaction** | Nov 25–27 | `policy.yaml` loader/validator, arg rules, AWS/GitHub/JWT redaction; `enforce` mode | BLOCK actually blocks; secrets masked in transit |
+| M3 ✅ | Nov 20–22 (done early) | `policy.yaml` loader/validator (tool allow/deny + arg rules), AWS/GitHub/JWT/Bearer secret redaction, `enforce` mode (response BLOCK/REDACT + request-side policy BLOCK) | BLOCK actually blocks (responses AND requests); secrets masked in transit; 82 tests green |
 | **M4 DEMO FREEZE** 🎬 | Nov 28–30 | scripted end-to-end demo + metrics table v1 | **DEMO Nov 30** (see definition below) |
 | **M5 Benchmark** | Dec 1–4 | ~7 malicious servers, ~18 golden cases, `bench run` | reproducible report: blocked X/Y, FP, latency |
 | **M6 Packaging + CI** | Dec 5–7 | pyproject, `pip install -e .`, GitHub Actions (ruff+mypy+pytest), tests green | fresh clone → install → demo runs |

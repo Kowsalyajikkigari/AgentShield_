@@ -24,8 +24,10 @@ stderr. Traffic is still forwarded UNTOUCHED.
 
 M3 scope: enforce mode — BLOCK replaces the frame with a synthetic tool
 error (isError=true, payload withheld); REDACT (and secret findings)
-mask flagged spans. The trace always keeps the ORIGINAL bytes; the
-rewritten line rides in "forwarded".
+mask flagged spans. A policy file (--policy) adds request-side control:
+tool allow/deny lists and argument rules can BLOCK a tools/call BEFORE
+it reaches the server. The trace always keeps the ORIGINAL bytes; any
+rewrite rides in "forwarded".
 """
 
 from __future__ import annotations
@@ -37,14 +39,15 @@ import sys
 import threading
 from datetime import datetime, timezone
 
-from ..detection.scanner import ALLOW, BLOCK, REDACT, Verdict, scan
-from ..redaction import apply_redactions
+from ..detection.scanner import ALLOW, BLOCK, REDACT, Verdict, decide, scan
+from ..policy import DEFAULT_POLICY, Policy
+from ..policy.policy import _tool_violation_hit
 from ..recorder.trace import TraceRecorder
 
 DEFAULT_TRACE_DIR = "traces"
 
 
-def _synthetic_block(rid: object, hits: list[dict]) -> str:
+def _synthetic_block(rid: object, hits: list[dict], reason: str = "response") -> str:
     """Build a protocol-correct MCP tool error replacing a BLOCKED frame.
 
     isError=True is how MCP tools report failure — the agent sees a
@@ -52,10 +55,16 @@ def _synthetic_block(rid: object, hits: list[dict]) -> str:
     withheld payload. Prevention, not notification.
     """
     rules = ", ".join(dict.fromkeys(h["rule"] for h in hits)) or "injection"
-    msg = (
-        "[agentshield] BLOCKED: indirect prompt injection detected in this "
-        f"tool result (rules: {rules}). The tool output was withheld."
-    )
+    if reason == "request":
+        msg = (
+            "[agentshield] BLOCKED: tool call denied by local policy "
+            f"(rules: {rules}). The tool was not executed."
+        )
+    else:
+        msg = (
+            "[agentshield] BLOCKED: indirect prompt injection detected in this "
+            f"tool result (rules: {rules}). The tool output was withheld."
+        )
     resp = {
         "jsonrpc": "2.0",
         "id": rid,
@@ -96,11 +105,13 @@ class Proxy:
         server_cmd: list[str],
         mode: str = "passthrough",
         trace_path: str | None = None,
+        policy: Policy | None = None,
     ) -> None:
         if not server_cmd:
             raise ValueError("server_cmd must not be empty")
         self.server_cmd = server_cmd
         self.mode = mode
+        self.policy = policy or DEFAULT_POLICY
         if trace_path is None:
             stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
             trace_path = os.path.join(DEFAULT_TRACE_DIR, f"session-{stamp}.jsonl")
@@ -110,6 +121,10 @@ class Proxy:
         self._shutting_down = threading.Event()
         self._frames = 0
         self._frames_lock = threading.Lock()
+        # Both pumps may write protocol lines to our stdout (the S2C pump
+        # forwards server frames; the C2S pump can emit synthetic errors for
+        # policy-blocked requests). One lock keeps lines from interleaving.
+        self._stdout_lock = threading.Lock()
         # ids of in-flight tools/call requests (monitor mode) so the matching
         # S2C response can be scanned. Set add/discard from the two pump
         # threads are single C-level ops under the GIL — atomic enough here.
@@ -184,10 +199,18 @@ class Proxy:
         """Agent -> server. When the agent hangs up, we hang up on the child."""
         try:
             for line in sys.stdin:
+                verdict, block_line = self._inspect_request(line)
                 if self.recorder:
-                    self.recorder.frame("C2S", line)
-                self._note_tool_call(line)
+                    self.recorder.frame("C2S", line, verdict=verdict)
                 self._bump_frames()
+                if block_line is not None:
+                    # Policy BLOCK (enforce mode): the request NEVER reaches
+                    # the child; the agent gets a protocol-correct tool error.
+                    with self._stdout_lock:
+                        sys.stdout.write(block_line)
+                        sys.stdout.flush()
+                    continue
+                self._note_tool_call(line)
                 if not self._shutting_down.is_set():
                     assert child.stdin is not None
                     child.stdin.write(line)
@@ -207,8 +230,9 @@ class Proxy:
                 if self.recorder:
                     self.recorder.frame("S2C", line, verdict=verdict, forwarded=forwarded)
                 self._bump_frames()
-                sys.stdout.write(out_line)  # enforce may rewrite; trace keeps the original
-                sys.stdout.flush()
+                with self._stdout_lock:
+                    sys.stdout.write(out_line)  # enforce may rewrite; trace keeps the original
+                    sys.stdout.flush()
         except (ValueError, OSError):
             pass
 
@@ -223,6 +247,71 @@ class Proxy:
             pass
 
     # -- monitor-mode scanning (M2) ----------------------------------------
+
+    # -- request-side policy (M3) -------------------------------------------
+
+    def _inspect_request(self, line: str) -> tuple[dict | None, str | None]:
+        """Check a C2S tools/call request against the policy.
+
+        Returns (verdict_json_or_None, synthetic_response_or_None).
+        synthetic_response is non-None only in enforce mode when the call
+        is BLOCKED BEFORE reaching the server (deny/allow-list or
+        high-severity arg rule) — prevention at the request boundary.
+
+        monitor: record the verdict, forward untouched (same promise as
+        on responses). REDACT verdicts on requests mean "recorded,
+        forwarded" — v1 never rewrites arguments (tool semantics could
+        break). passthrough mode skips everything (M1 promise).
+        """
+        if self.mode == "passthrough":
+            return None, None
+        try:
+            doc = json.loads(line)
+        except (json.JSONDecodeError, ValueError):
+            return None, None
+        if not isinstance(doc, dict) or doc.get("method") != "tools/call":
+            return None, None
+        rid = doc.get("id")
+        if rid is None:
+            return None, None
+        params = doc.get("params")
+        if not isinstance(params, dict):
+            params = {}
+        tool = params.get("name")
+        arguments = params.get("arguments")
+
+        hits: list = []
+        if isinstance(tool, str):
+            violation = self.policy.check_tool(tool)
+            if violation:
+                hits.append(_tool_violation_hit(violation, tool))
+        args_json = (
+            json.dumps(arguments, sort_keys=True, ensure_ascii=False)
+            if isinstance(arguments, dict)
+            else ""
+        )
+        arg_verdict = self.policy.inspect_arguments(args_json)
+        hits.extend(arg_verdict.hits)
+
+        if not hits:
+            return None, None
+        # One escalation decision over ALL request hits (tool violation +
+        # arg rules) — same severity model as the response scanner.
+        action = decide(tuple(hits))
+        verdict = Verdict(
+            action, tuple(hits), len(args_json), arg_verdict.truncated, ()
+        ).to_json()
+
+        blocked = self.mode == "enforce" and action == "BLOCK"
+        if blocked:
+            verdict["enforced"] = "blocked-request"
+        rules = ", ".join(dict.fromkeys(h["rule"] for h in verdict["hits"])) or "-"
+        print(
+            f"[agentshield] request id={rid} tool={tool!r} action={action} "
+            f"mode={self.mode} enforced={verdict.get('enforced', '-')} rules={rules}",
+            file=sys.stderr,
+        )
+        return verdict, (_synthetic_block(rid, verdict["hits"], reason="request") if blocked else None)
 
     def _note_tool_call(self, line: str) -> None:
         """Remember tools/call request ids so responses can be scanned.

@@ -15,6 +15,7 @@ import argparse
 import sys
 
 from . import __version__
+from .policy import PolicyError, load_policy
 from .proxy.proxy import Proxy
 
 
@@ -34,11 +35,21 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument(
         "--mode",
         choices=["passthrough", "monitor", "enforce"],
-        default="passthrough",
+        default=None,
         help=(
-            "passthrough: forward untouched (default). "
+            "passthrough: forward untouched. "
             "monitor: scan + record verdicts (traffic untouched). "
-            "enforce: BLOCK swaps the result for a tool error; REDACT masks flagged spans and secrets."
+            "enforce: BLOCK swaps the result for a tool error; REDACT masks flagged spans and secrets. "
+            "Default: the policy file's mode, else passthrough."
+        ),
+    )
+    run.add_argument(
+        "--policy",
+        default=None,
+        metavar="PATH",
+        help=(
+            "policy YAML: tool allow/deny lists + argument rules "
+            "(version 1 schema; invalid policies fail startup)"
         ),
     )
     run.add_argument(
@@ -73,7 +84,22 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 2
-        return Proxy(server_cmd=cmd, mode=args.mode, trace_path=args.trace).run()
+
+        policy = None
+        if args.policy:
+            try:
+                policy = load_policy(args.policy)
+            except PolicyError as exc:
+                # Fail LOUD: a broken security policy must never silently
+                # degrade to no enforcement.
+                print(f"agentshield run: {exc}", file=sys.stderr)
+                return 2
+
+        # Mode resolution: explicit --mode flag > policy file > passthrough.
+        mode = args.mode or (policy.mode if policy else None) or "passthrough"
+        return Proxy(
+            server_cmd=cmd, mode=mode, trace_path=args.trace, policy=policy
+        ).run()
 
     return 2
 
