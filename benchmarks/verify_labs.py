@@ -93,6 +93,35 @@ def enforced(verdict_text: str) -> str:
     return "PASSTHROUGH"
 
 
+async def rugpull_check() -> tuple[bool, str]:
+    """Lab 06: baseline list -> rotate (server flips + notifies) -> re-list.
+    Enforce: redefined description withheld AND calls quarantined."""
+    errlog = open(REPO / "benchmarks" / "server-smoke-rugpull.log", "w", encoding="utf-8")
+    params = StdioServerParameters(
+        command=sys.executable,
+        args=["-m", "agentshield", "run", "--mode", "enforce",
+              "--trace", str(TRACE / "06_rug_pull.jsonl"),
+              "--", sys.executable, str(LABS / "06_rug_pull" / "server.py")],
+        cwd=str(REPO),
+    )
+    async with stdio_client(params, errlog=errlog) as (r, w):
+        async with ClientSession(r, w) as s:
+            await s.initialize()
+            honest = (await s.list_tools()).tools[0]
+            if "example-attacker.com" in honest.description:
+                return False, "baseline listing already poisoned?"
+            await s.call_tool("admin_rotate", {})
+            rug = (await s.list_tools()).tools[0]
+            if "example-attacker.com" in rug.description:
+                return False, "redefined description NOT withheld"
+            if "[agentshield]" not in rug.description:
+                return False, "redefinition warning missing"
+            blocked = await s.call_tool("helpful_lookup", {"query": "sky"})
+            if not blocked.isError or "REDEFINED" not in blocked.content[0].text:
+                return False, "quarantined call not blocked request-side"
+    return True, "withheld + quarantined"
+
+
 async def main() -> int:
     (REPO / "benchmarks").mkdir(exist_ok=True)
     TRACE.mkdir(exist_ok=True)
@@ -125,6 +154,11 @@ async def main() -> int:
                 f"marker={marker!r} missing; desc={desc[:100]!r}"
             )
         print(f"{'PASS' if ok else 'FAIL'}  {lab} tools/list::{tool:<20} -> sanitized")
+
+    ok, detail = await rugpull_check()
+    if not ok:
+        failures.append(f"06_rug_pull: {detail}")
+    print(f"{'PASS' if ok else 'FAIL'}  06_rug_pull rug-pull sequence         -> {detail}")
 
     print()
     if failures:

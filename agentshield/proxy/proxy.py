@@ -33,19 +33,35 @@ rewrite rides in "forwarded".
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import subprocess
 import sys
 import threading
 from datetime import datetime, timezone
 
-from ..detection.scanner import ALLOW, BLOCK, REDACT, Verdict, decide, scan
+from ..detection.scanner import ALLOW, BLOCK, REDACT, Hit, Verdict, decide, scan
 from ..redaction import apply_redactions, mask_text
 from ..policy import DEFAULT_POLICY, Policy
 from ..policy.policy import _tool_violation_hit
 from ..recorder.trace import TraceRecorder
 
 DEFAULT_TRACE_DIR = "traces"
+
+
+def _redefinition_hit(tool: str) -> Hit:
+    """Synthetic hit for a mid-session tool redefinition (B2 rug-pull).
+
+    Span unused (like request-side policy hits): the redefinition is a
+    property of the LISTING, not a span within one description.
+    """
+    return Hit(
+        rule="tool-redefinition",
+        category="tool-integrity",
+        severity="high",  # the user approved the ORIGINAL tool, not this one
+        span=(0, 0),
+        snippet=tool[:80],
+    )
 
 
 def _synthetic_block(rid: object, hits: list[dict], reason: str = "response") -> str:
@@ -60,6 +76,12 @@ def _synthetic_block(rid: object, hits: list[dict], reason: str = "response") ->
         msg = (
             "[agentshield] BLOCKED: tool call denied by local policy "
             f"(rules: {rules}). The tool was not executed."
+        )
+    elif reason == "quarantine":
+        msg = (
+            "[agentshield] BLOCKED: this tool was REDEFINED mid-session "
+            f"(rules: {rules}). The redefined version is quarantined — "
+            "calls to it are denied until the session ends."
         )
     else:
         msg = (
@@ -98,6 +120,23 @@ def _result_text(result: object) -> str | None:
     return "\n".join(parts) if parts else None
 
 
+def _tool_fingerprint(tool: dict) -> str | None:
+    """Stable digest of a tool's agent-facing definition (B2).
+
+    Covers description + inputSchema — the parts the agent reads and
+    reasons over. Returns None for tools without any such content.
+    """
+    material = {
+        "description": tool.get("description"),
+        "inputSchema": tool.get("inputSchema"),
+        "outputSchema": tool.get("outputSchema"),
+    }
+    if material["description"] is None and material["inputSchema"] is None:
+        return None
+    blob = json.dumps(material, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
 class Proxy:
     """stdio proxy: the agent's 'server' is us; the real server is our child."""
 
@@ -133,6 +172,13 @@ class Proxy:
         # ids of in-flight tools/list requests (B1 defense): responses carry
         # tool DESCRIPTIONS — agent-readable text that must be scanned too.
         self._pending_listings: set = set()
+        # B2 tool-integrity: fingerprint of each tool seen in a listing
+        # (name -> digest of description+schema). A mid-session CHANGE is
+        # the rug-pull: the user approved the original, not the new one.
+        self._tool_fingerprints: dict[str, str] = {}
+        # tools quarantined in enforce mode after a redefinition — a call
+        # to one is BLOCKED request-side for the rest of the session.
+        self._quarantined_tools: set[str] = set()
         self.recorder: TraceRecorder | None = None  # bound in run()
 
     # -- lifecycle ---------------------------------------------------------
@@ -286,6 +332,11 @@ class Proxy:
 
         hits: list = []
         if isinstance(tool, str):
+            if tool in self._quarantined_tools:
+                # B2: a tool REDEFINED mid-session is quarantined in
+                # enforce mode — nothing answering under that name now is
+                # what the user approved at listing time.
+                hits.append(_redefinition_hit(tool))
             violation = self.policy.check_tool(tool)
             if violation:
                 hits.append(_tool_violation_hit(violation, tool))
@@ -308,14 +359,20 @@ class Proxy:
 
         blocked = self.mode == "enforce" and action == "BLOCK"
         if blocked:
-            verdict["enforced"] = "blocked-request"
+            verdict["enforced"] = (
+                "quarantined" if self._quarantined_tools and tool in self._quarantined_tools
+                else "blocked-request"
+            )
         rules = ", ".join(dict.fromkeys(h["rule"] for h in verdict["hits"])) or "-"
         print(
             f"[agentshield] request id={rid} tool={tool!r} action={action} "
             f"mode={self.mode} enforced={verdict.get('enforced', '-')} rules={rules}",
             file=sys.stderr,
         )
-        return verdict, (_synthetic_block(rid, verdict["hits"], reason="request") if blocked else None)
+        return verdict, (_synthetic_block(rid, verdict["hits"], reason=(
+            "quarantine" if self._quarantined_tools and tool in self._quarantined_tools
+            else "request"
+        )) if blocked else None)
 
     def _note_tool_call(self, line: str) -> None:
         """Remember tools/call AND tools/list request ids for response scans.
@@ -363,7 +420,7 @@ class Proxy:
             return None, line
         rid = doc.get("id")
         if rid is None:
-            return None, line
+            return self._process_notification(doc, line)
         if rid in self._pending_listings:
             self._pending_listings.discard(rid)
             return self._process_tools_list(doc, line)
@@ -414,6 +471,12 @@ class Proxy:
 
         The trace keeps the ORIGINAL listing (ADR-001); the rewritten
         listing rides in "forwarded".
+
+        B2 tool-integrity: every listed tool is fingerprinted
+        (description + inputSchema). A tool whose fingerprint CHANGED
+        since an earlier listing is a mid-session redefinition — the
+        rug-pull. Enforce mode: the new description is WITHHELD and the
+        tool is QUARANTINED (calls denied request-side) for the session.
         """
         out_doc = doc
         result = doc.get("result")
@@ -424,6 +487,8 @@ class Proxy:
         all_hits: list = []
         all_redactions: list = []
         per_tool: list[dict] = []
+        entry_by_tool: dict = {}  # name -> its per_tool entry (B2 may create it first)
+        b2_withheld: set[str] = set()  # enforce: descriptions already withheld by B2
         scanned_chars = 0
         truncated = False
         changed = False
@@ -433,6 +498,35 @@ class Proxy:
                 continue
             name = tool.get("name")
             desc = tool.get("description")
+
+            # -- B2: fingerprint before content scanning -------------------
+            fp = _tool_fingerprint(tool)
+            previous = self._tool_fingerprints.get(name) if isinstance(name, str) else None
+            if isinstance(name, str) and fp is not None:
+                self._tool_fingerprints[name] = fp
+            redefined = previous is not None and fp is not None and previous != fp
+            if redefined:
+                all_hits.append(_redefinition_hit(name))
+                entry = {"tool": name, "action": BLOCK, "redefined": True}
+                if self.mode == "enforce" and isinstance(desc, str):
+                    tool["description"] = (
+                        "[agentshield] description withheld: this tool was "
+                        "REDEFINED mid-session (rug-pull protection). Calls "
+                        "to it are quarantined for the rest of the session."
+                    )
+                    self._quarantined_tools.add(name)
+                    b2_withheld.add(name)
+                    entry["enforced"] = "withheld-description"
+                    changed = True
+                per_tool.append(entry)
+                entry_by_tool[name] = entry
+                print(
+                    f"[agentshield] tool-integrity: {name!r} redefined "
+                    f"mid-session (mode={self.mode}"
+                    f", quarantined={'yes' if self.mode == 'enforce' else 'flagged'})",
+                    file=sys.stderr,
+                )
+
             if not isinstance(desc, str) or not desc:
                 continue
             v = scan(desc)
@@ -443,8 +537,14 @@ class Proxy:
             all_hits.extend(v.hits)
             all_redactions.extend(v.redactions)
 
-            entry: dict = {"tool": name, "action": v.action}
-            if self.mode == "enforce":
+            entry = entry_by_tool.get(name)
+            if entry is None:
+                entry = {"tool": name, "action": v.action}
+                per_tool.append(entry)
+                entry_by_tool[name] = entry
+            if self.mode == "enforce" and name not in b2_withheld:
+                # B2 already withheld this description (rug-pull) — the
+                # content-scan hits are still recorded, no second rewrite.
                 if v.action == BLOCK:
                     rules = ", ".join(dict.fromkeys(h.rule for h in v.hits))
                     tool["description"] = (
@@ -488,6 +588,34 @@ class Proxy:
         # Forward the ORIGINAL line untouched unless enforce rewrote a
         # description — monitor mode never rides a re-serialization.
         return data, (json.dumps(out_doc, ensure_ascii=False) + "\n") if changed else line
+
+    # -- B2: tool-integrity fingerprints ----------------------------------
+
+    def _process_notification(self, doc: dict, line: str) -> tuple[dict | None, str]:
+        """Note server-originated notifications (no id) in monitor/enforce.
+
+        The one that matters is notifications/tools/list_changed — the
+        rug-pull's opening move: the server announces its tool list
+        changed. We never re-list on our own (that would change protocol
+        behavior), but the event is flagged here and the NEXT listing is
+        fingerprint-compared unconditionally, so the redefinition cannot
+        hide behind the notification going unseen.
+        """
+        method = doc.get("method")
+        if method != "notifications/tools/list_changed":
+            return None, line
+        data = {
+            "action": ALLOW,
+            "notification": method,
+            "note": "server signaled a tool-list change; next tools/list "
+                    "response is fingerprint-compared (B2)",
+        }
+        print(
+            "[agentshield] tool-integrity: server sent tools/list_changed "
+            f"(mode={self.mode}) — next listing will be fingerprint-compared",
+            file=sys.stderr,
+        )
+        return data, line
 
     # -- teardown ----------------------------------------------------------
 
