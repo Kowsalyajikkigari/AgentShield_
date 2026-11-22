@@ -19,6 +19,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from ..redaction.patterns import REDACTION_PATTERNS
+from .decoders import extract_encoded_payloads
 from .rules import RULES
 from .stego import extract_hidden_ascii
 
@@ -113,12 +114,16 @@ def decide(hits: tuple[Hit, ...]) -> str:
 def scan(text: str) -> Verdict:
     """Scan tool-result text and return a Verdict. Never raises on input.
 
-    Two passes:
+    Three passes:
       1. the rule table over the text as-is;
       2. the hidden-channel pass — Unicode-tag "ASCII smuggling" payloads
          are DECODED (stego.extract_hidden_ascii) and scanned with the
          same rules, hits prefixed "smuggled:". The visible text is not
          the only text the model will read.
+      3. the encoded-payload pass (A4) — base64/hex blobs are DECODED
+         (decoders.extract_encoded_payloads) and scanned with the same
+         rules, hits prefixed "decoded:". "Decode and follow" payloads
+         are instructions in a trench coat; we read the coat.
     """
     if not text:
         return Verdict(ALLOW, (), 0, False, ())
@@ -161,6 +166,33 @@ def scan(text: str) -> Verdict:
                         rule=f"smuggled:{rule.name}",
                         category=rule.category,
                         severity=rule.severity,
+                        span=(start, end),
+                        snippet=_snippet(decoded, match.start(), match.end()),
+                    )
+                )
+                count += 1
+                if count >= MAX_HITS_PER_RULE:
+                    break
+
+    # encoded-payload pass (A4): decoded blobs are scanned like real text
+    for start, end, encoding, decoded in extract_encoded_payloads(buf):
+        hits.append(
+            Hit(
+                rule=f"encoded-{encoding}",
+                category="encoded-payload",
+                severity="medium",  # the blob alone is a signal, not proof
+                span=(start, end),
+                snippet=f"[{encoding}, decodes to {len(decoded)} chars]",
+            )
+        )
+        for rule in RULES:
+            count = 0
+            for match in rule.pattern.finditer(decoded):
+                hits.append(
+                    Hit(
+                        rule=f"decoded:{rule.name}",
+                        category=rule.category,
+                        severity=rule.severity,  # decoded text earns real severity
                         span=(start, end),
                         snippet=_snippet(decoded, match.start(), match.end()),
                     )
