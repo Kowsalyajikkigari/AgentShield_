@@ -36,7 +36,7 @@ is not a claim we ever make; "blocked X of Y at the boundary" is.
 | # | Attack | How it works | Status |
 |---|---|---|---|
 | A1 | **Direct prompt injection** (OWASP LLM01) | attacker types the hijack at the agent directly | 🚫 upstream of our boundary (we see only tool traffic) |
-| A2 | **Indirect injection via tool results** | poisoned tool output carries instructions — Lab 01's class (Slack AI, Antigravity incidents) | ✅ M2 rules + monitor mode |
+| A2 | **Indirect injection via tool results** | poisoned tool output carries instructions — Lab 01's class (Slack AI, Antigravity incidents) | ✅ M2 rules + monitor; **M3 enforce: BLOCKED result replaced with tool error (never reaches agent)** |
 | A3a | **ASCII smuggling** | payload encoded in Unicode tag chars (U+E0000) — invisible to humans, readable by LLMs (Apple Intelligence 2025 bug) | ✅ `stego.py` decoder + high-severity hit |
 | A3b | **Zero-width / bidi / BOM hidden text** | invisible chars carry data or reorder text (Trojan Source, CVE-2021-42574) | ✅ `invisible-unicode` rule |
 | A3c | **Homoglyph keyword evasion** | Cyrillic `і` in "іgnore" — eye reads it, ASCII regex doesn't | ✅ `homoglyph-mix` rule |
@@ -84,8 +84,8 @@ is not a claim we ever make; "blocked X of Y at the boundary" is.
 
 | # | Attack | How it works | Status |
 |---|---|---|---|
-| F1 | **Excessive agency** | agent has permissions it shouldn't; injection turns capability into damage — THE reason injection matters | 🔜 **the policy engine (M3) is the direct mitigation**: per-agent allowed tools/args in YAML |
-| F2 | **Cross-server leakage** | server A's output in shared context instructs agent to feed server B's data out (Supabase MCP exfil class, 2025) | ⚠️ partial — per-server policies M3; full context isolation is v2 |
+| F1 | **Excessive agency** | agent has permissions it shouldn't; injection turns capability into damage — THE reason injection matters | ✅ **M3 policy engine is the direct mitigation**: per-server tool allow/deny + argument rules in YAML; enforce mode drops denied calls BEFORE the server sees them |
+| F2 | **Cross-server leakage** | server A's output in shared context instructs agent to feed server B's data out (Supabase MCP exfil class, 2025) | ⚠️ partial — per-server policies SHIPPED (each `agentshield run` gets its own policy); full context isolation is v2 |
 | F3 | **System prompt leakage** (LLM07) | tool result tricks agent into printing its system prompt | ⚠️ candidate rule: flag results echoing system-prompt markers |
 | F4 | **Unbounded consumption / denial-of-wallet** (LLM10) | injection makes agent loop expensive tool calls | 🚫 v1 — note in docs; latency budget already measured for demo |
 
@@ -93,7 +93,7 @@ is not a claim we ever make; "blocked X of Y at the boundary" is.
 
 | # | Attack | How it works | Status |
 |---|---|---|---|
-| G1 | **Credential theft via results** | tool result echoes API keys/JWTs into the context (or instructs exfil — Lab 01) | 🔜 M3 REDACT (AWS/GitHub/JWT patterns) |
+| G1 | **Credential theft via results** | tool result echoes API keys/JWTs into the context (or instructs exfil — Lab 01) | ✅ M3 REDACT (AWS/GitHub/JWT/Bearer patterns) — masked in transit, never reaches agent context |
 | G2 | **Leaks via OUR trace** | proxy's own recording storing secrets | ⚠️ mitigated (collapsed snippets, spans only) — raw frames still stored verbatim; documented, revisit M8 |
 
 ---
@@ -122,9 +122,9 @@ is not a claim we ever make; "blocked X of Y at the boundary" is.
 
 → honest headline metric: **blocked X of 7 attack servers / Y of ~18 golden cases**, FP measured on clean tools.
 
-## 10. Coverage summary (the honest scoreboard)
+## 10. Coverage summary (the honest scoreboard — updated after M3, Nov 22)
 
-- ✅ **Defended today (M0–M2):** A2, A3a–d, D4 — visible + invisible content attacks at the boundary
-- 🔜 **Planned:** B1/B4 (description scanning), B2/B3 (tool-list integrity), F1/F2 (policy), G1 (redaction), A4 (encoding)
+- ✅ **Defended today (M0–M3):** A2, A3a–d, D4 (content attacks) + F1, G1 (agency + secrets) + F2 partial
+- 🔜 **Planned:** B1/B4 (description scanning — B1 is our ONE real gap), B2/B3 (tool-list integrity), A4 (encoding), A6 (web-content partial)
 - ⚠️ **Gaps we chose to surface, not hide:** A4, B1–B3, F3, G2, D3
 - 🚫 **Out of scope with reasons:** A1, A5, C1–C2, D1–D2, E1–E4, F4 — documented in THREAT_MODEL.md (M7)
