@@ -107,8 +107,10 @@ Run it yourself: `python benchmarks/run_bench.py` → `benchmarks/report.json`.
   R-1 in the threat model).
 - stdio transport only; `prompts/` & `resources/` channels are not scanned yet
   (B4); per-server policies only — no cross-server context isolation (F2).
-- Trace files store original frames **verbatim** — including any secrets that
-  crossed the wire (R-4). Keep traces local / restrict access.
+- Trace files store original frames **verbatim** by default — including any
+  secrets that crossed the wire (R-4). Keep traces local / restrict access, or
+  run with `--mask-secrets` to mask AWS/GitHub/JWT/Bearer (and truncated
+  fragments) at rest; wire traffic is unchanged either way.
 - Full out-of-scope list with reasons: [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md)
 
 ## Repository layout

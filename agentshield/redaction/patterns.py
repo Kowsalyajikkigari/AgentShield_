@@ -64,6 +64,59 @@ REDACTION_PATTERNS: list[RedactionPattern] = [
 ]
 
 
+def mask_secret_spans(text: str) -> str:
+    """Replace every secret-pattern match in arbitrary text with REDACT_MARKER.
+
+    Used by the trace recorder's opt-in at-rest masking (threat-model R-4).
+    The four secret patterns match JSON-safe character classes only
+    (alphanumerics, `-`, `_`, `.`, `~`, `+`, `/`, `=`), so they can be run
+    over a serialized JSON line without breaking its validity — secrets hide
+    in three places in a trace record (raw frames, forwarded rewrites, and
+    the context snippets of redaction verdicts) and this one pass covers all
+    of them.
+
+    A second, LOOSER tier catches FRAGMENTS: verdict snippets are truncated
+    at 120 chars, which can cut a token in half — `ghp_` + 11 chars no longer
+    matches the strict `{36,}` pattern and would leak a near-complete
+    prefix. Fragment patterns run only here, never on wire traffic: a false
+    positive costs one `[REDACTED]` in a local trace file, not a broken
+    tool result.
+    """
+    out = text
+    for rp in REDACTION_PATTERNS:
+        out = rp.pattern.sub(REDACT_MARKER, out)
+    for rp in TRACE_FRAGMENT_PATTERNS:
+        out = rp.pattern.sub(REDACT_MARKER, out)
+    return out
+
+
+# At-rest-only fragment patterns (see mask_secret_spans): match TRUNCATED
+# secrets — snippets cut mid-token, raw frames split by any future
+# wrapping, etc. Deliberately not part of REDACTION_PATTERNS.
+TRACE_FRAGMENT_PATTERNS: list[RedactionPattern] = [
+    _pat(
+        "github-token-fragment",
+        "GitHub token fragment (truncated)",
+        r"\bgh[pousr]_[A-Za-z0-9]{4,}",
+    ),
+    _pat(
+        "aws-key-fragment",
+        "AWS key fragment (truncated)",
+        r"\bAKIA[0-9A-Z]{4,}",
+    ),
+    _pat(
+        "jwt-fragment",
+        "JWT fragment (truncated)",
+        r"\beyJ[A-Za-z0-9_-]{6,}(?:\.[A-Za-z0-9_-]{4,}){0,2}",
+    ),
+    _pat(
+        "bearer-fragment",
+        "Bearer value fragment (truncated)",
+        r"\bBearer\s+[A-Za-z0-9._~+/=-]{10,}",
+    ),
+]
+
+
 def merge_spans(spans: list[Span]) -> list[Span]:
     """Merge overlapping/adjacent spans (first label wins)."""
     if not spans:

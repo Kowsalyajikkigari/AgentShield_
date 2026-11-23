@@ -53,6 +53,14 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     run.add_argument(
+        "--mask-secrets",
+        action="store_true",
+        help=(
+            "mask secret patterns (AWS/GitHub/JWT/Bearer) in the trace file at rest; "
+            "wire traffic is unchanged. Default: traces keep original bytes (ADR-001)"
+        ),
+    )
+    run.add_argument(
         "--trace",
         default=None,
         metavar="PATH",
@@ -98,7 +106,8 @@ def main(argv: list[str] | None = None) -> int:
         # Mode resolution: explicit --mode flag > policy file > passthrough.
         mode = args.mode or (policy.mode if policy else None) or "passthrough"
         return Proxy(
-            server_cmd=cmd, mode=mode, trace_path=args.trace, policy=policy
+            server_cmd=cmd, mode=mode, trace_path=args.trace, policy=policy,
+            mask_secrets=args.mask_secrets,
         ).run()
 
     return 2

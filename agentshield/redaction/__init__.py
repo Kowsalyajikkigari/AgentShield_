@@ -12,6 +12,7 @@ from .patterns import (
     REDACTION_PATTERNS,
     RedactionPattern,
     apply_redactions,
+    mask_secret_spans,
     mask_text,
     merge_spans,
 )
@@ -21,6 +22,7 @@ __all__ = [
     "REDACTION_PATTERNS",
     "RedactionPattern",
     "apply_redactions",
+    "mask_secret_spans",
     "mask_text",
     "merge_spans",
 ]

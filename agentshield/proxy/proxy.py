@@ -146,12 +146,14 @@ class Proxy:
         mode: str = "passthrough",
         trace_path: str | None = None,
         policy: Policy | None = None,
+        mask_secrets: bool = False,
     ) -> None:
         if not server_cmd:
             raise ValueError("server_cmd must not be empty")
         self.server_cmd = server_cmd
         self.mode = mode
         self.policy = policy or DEFAULT_POLICY
+        self.mask_secrets = mask_secrets
         if trace_path is None:
             stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
             trace_path = os.path.join(DEFAULT_TRACE_DIR, f"session-{stamp}.jsonl")
@@ -195,7 +197,7 @@ class Proxy:
                 except (ValueError, OSError):
                     pass
 
-        recorder = TraceRecorder(self.trace_path)
+        recorder = TraceRecorder(self.trace_path, mask_secrets=self.mask_secrets)
         self.recorder = recorder
         try:
             child = subprocess.Popen(
@@ -217,7 +219,8 @@ class Proxy:
         recorder.session_start(argv=self.server_cmd, pid=child.pid)
         print(
             f"[agentshield] shielded pid={child.pid} cmd={' '.join(self.server_cmd)} "
-            f"mode={self.mode} trace={self.trace_path}",
+            f"mode={self.mode} trace={self.trace_path}"
+            + (" mask-secrets" if self.mask_secrets else ""),
             file=sys.stderr,
         )
 

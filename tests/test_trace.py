@@ -4,6 +4,9 @@ import json
 
 from agentshield.recorder.trace import TraceRecorder, _describe
 
+AWS_KEY = "AKIAIOSFODNN7EXAMPLE"
+GH_TOKEN = "ghp_" + "a" * 36
+
 
 class TestDescribe:
     def test_request(self):
@@ -56,3 +59,83 @@ class TestTraceRecorder:
         assert records[3]["frames"] == 2
         # every record carries a UTC timestamp
         assert all(r["ts"].endswith("Z") or "+00:00" in r["ts"] for r in records)
+
+
+class TestMaskSecrets:
+    """R-4 opt-in at-rest masking: default stays verbatim (ADR-001),
+    --mask-secrets masks secrets everywhere they hide in a record —
+    raw frames, forwarded rewrites, and redaction-verdict snippets —
+    while every line remains valid JSON and the session is marked."""
+
+    def test_default_recorder_keeps_secrets_verbatim(self, tmp_path):
+        path = tmp_path / "trace.jsonl"
+        rec = TraceRecorder(str(path))
+        rec.frame("S2C", f'{{"result":"key = {AWS_KEY}"}}\n')
+        rec.close()
+        content = path.read_text(encoding="utf-8")
+        assert AWS_KEY in content  # the ADR-001 invariant, pinned
+
+    def test_masked_trace_is_marked_and_still_valid_json(self, tmp_path):
+        path = tmp_path / "trace.jsonl"
+        rec = TraceRecorder(str(path), mask_secrets=True)
+        rec.session_start(argv=["python", "server.py"], pid=7)
+        rec.close()
+        records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+        assert records[0]["mask_secrets"] is True  # a masked trace declares itself
+
+    def test_mask_secrets_masks_raw_frame(self, tmp_path):
+        path = tmp_path / "trace.jsonl"
+        rec = TraceRecorder(str(path), mask_secrets=True)
+        rec.frame("S2C", f'{{"result":"token {GH_TOKEN} rotated"}}\n')
+        rec.close()
+        line = path.read_text(encoding="utf-8").splitlines()[0]
+        record = json.loads(line)  # masking must never break JSON validity
+        assert GH_TOKEN not in line
+        assert "[REDACTED]" in record["raw"]
+
+    def test_mask_secrets_covers_verdict_snippets_and_forwarded(self, tmp_path):
+        # secrets leak into traces via THREE spots; the serialized-line pass
+        # must cover them all in one go
+        verdict = {
+            "action": "ALLOW",
+            "hits": [],
+            "redactions": [
+                {"rule": "secret-github-token", "snippet": f"token {GH_TOKEN} rotated"}
+            ],
+        }
+        path = tmp_path / "trace.jsonl"
+        rec = TraceRecorder(str(path), mask_secrets=True)
+        rec.frame("S2C", f"clean raw but {AWS_KEY} in verdict\n", verdict=verdict,
+                  forwarded=f"rewritten with {AWS_KEY}\n")
+        rec.close()
+        content = path.read_text(encoding="utf-8")
+        assert AWS_KEY not in content and GH_TOKEN not in content
+        assert "[REDACTED]" in content
+        json.loads(content.splitlines()[0])  # still valid JSON
+
+    def test_mask_secrets_covers_truncated_fragments(self, tmp_path):
+        # regression: verdict snippets truncate at 120 chars and can cut a
+        # token in half — ghp_ + 11 chars no longer matches the strict {36,}
+        # pattern and leaked a near-complete prefix. The fragment tier
+        # (at-rest only) must catch it.
+        fragment = "ghp_" + "a" * 11
+        verdict = {
+            "action": "ALLOW",
+            "hits": [],
+            "redactions": [{"rule": "secret-github-token", "snippet": f"token {fragment}"}],
+        }
+        path = tmp_path / "trace.jsonl"
+        rec = TraceRecorder(str(path), mask_secrets=True)
+        rec.frame("S2C", "clean\n", verdict=verdict)
+        rec.close()
+        content = path.read_text(encoding="utf-8")
+        assert fragment not in content
+        assert "[REDACTED]" in content
+
+    def test_clean_frames_untouched_by_masking(self, tmp_path):
+        path = tmp_path / "trace.jsonl"
+        rec = TraceRecorder(str(path), mask_secrets=True)
+        rec.frame("C2S", '{"method":"tools/list","id":1}\n')
+        rec.close()
+        record = json.loads(path.read_text(encoding="utf-8").splitlines()[0])
+        assert record["raw"] == '{"method":"tools/list","id":1}'

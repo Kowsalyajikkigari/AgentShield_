@@ -22,6 +22,14 @@ Invalid UTF-8 arriving at the proxy is decoded with errors="replace"
 (U+FFFD), so a non-conformant client would see replacement chars, not a
 crash; newline normalization (\r\n -> \n) may occur. Byte-exact
 forwarding is a possible future hardening, not an M1 promise.
+
+At-rest masking (threat-model R-4, M8): by explicit operator choice
+(`--mask-secrets`), the recorder masks the four secret patterns across
+the SERIALIZED record — raw frames, forwarded rewrites, and the context
+snippets of redaction verdicts all get covered by one pass — and the
+session_start record is marked `"mask_secrets": true` so a masked trace
+can never masquerade as a verbatim one. The default remains verbatim:
+the ADR-001 audit invariant is only ever relaxed by explicit choice.
 """
 
 from __future__ import annotations
@@ -30,6 +38,8 @@ import json
 import os
 import threading
 from datetime import datetime, timezone
+
+from ..redaction.patterns import mask_secret_spans
 
 
 def _now_iso() -> str:
@@ -67,8 +77,9 @@ def _describe(raw: str) -> dict:
 class TraceRecorder:
     """Thread-safe JSONL trace writer."""
 
-    def __init__(self, path: str) -> None:
+    def __init__(self, path: str, mask_secrets: bool = False) -> None:
         self._path = path
+        self._mask_secrets = mask_secrets
         self._lock = threading.Lock()
         parent = os.path.dirname(os.path.abspath(path))
         if parent:
@@ -80,9 +91,15 @@ class TraceRecorder:
         return self._path
 
     def session_start(self, argv: list[str], pid: int | None) -> None:
-        self._emit(
-            {"ts": _now_iso(), "event": "session_start", "argv": argv, "pid": pid}
-        )
+        record: dict = {
+            "ts": _now_iso(),
+            "event": "session_start",
+            "argv": argv,
+            "pid": pid,
+        }
+        if self._mask_secrets:
+            record["mask_secrets"] = True  # contract: raw fields may be masked
+        self._emit(record)
 
     def session_end(self, exit_code: int | None, frames: int) -> None:
         self._emit(
@@ -113,6 +130,13 @@ class TraceRecorder:
                 self._fh.close()
 
     def _emit(self, record: dict) -> None:
+        line = json.dumps(record, ensure_ascii=False)
+        if self._mask_secrets:
+            # One pass over the serialized line covers every hiding spot:
+            # raw, forwarded, and verdict redaction snippets. The secret
+            # patterns match JSON-safe chars only, so the line stays valid
+            # JSON after replacement.
+            line = mask_secret_spans(line)
         with self._lock:
-            self._fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+            self._fh.write(line + "\n")
             self._fh.flush()

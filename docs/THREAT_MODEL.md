@@ -106,7 +106,7 @@ not the universe of attacks. The claim stays "blocked X of Y".
 | R-1 | **Novel phrasings / other encodings** (rot13, JSON `\u` escapes, gzip, multilingual paraphrase) evade rules-v1 | decode pass covers b64/hex; severity escalation needs 2 independent signals; monitor mode measures FP before enforce | M8+ rule iterations, LLM-judge stretch |
 | R-2 | **B4 prompts/resources channels** pass unscanned | same scanner applies once routed (engine is channel-agnostic) | planned |
 | R-3 | **B3 tool shadowing** across servers (same name, different server) | B2 fingerprints are per-session/per-server; per-server policy limits blast radius | v2 |
-| R-4 | **G2 trace files store raw secrets verbatim** | collapsed snippets in verdicts; traces are local; documented | M8: at-rest masking option |
+| R-4 | **G2 trace files store raw secrets verbatim** | collapsed snippets in verdicts; traces are local; documented; **opt-in `--mask-secrets` shipped (M8)** — masks AWS/GitHub/JWT/Bearer incl. truncated fragments at rest, session marked `mask_secrets: true`; default stays verbatim (ADR-001) | done — default behavior is a documented operator choice |
 | R-5 | **Quarantine is name-based** — attacker renames the tool instead of redefining | renamed tool = new name → policy allow/deny applies; allowlists are the real control | documented |
 | R-6 | Enforce-mode BLOCK message is visible to the agent | by design (prevention, not notification) — message names rules, carries no payload | accepted |
 

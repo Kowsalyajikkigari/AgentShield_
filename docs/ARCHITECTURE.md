@@ -170,6 +170,14 @@ as `"type": "malformed"` (never dropped, never crash); the proxy's own exit code
 is normalized to 8-bit so `session_end.exit_code` always equals the real process
 status (POSIX signal deaths like -9 wrap to 247 at the OS boundary).
 
+At-rest masking (R-4, M8): by explicit operator choice (`--mask-secrets`), the
+recorder masks the four secret patterns — plus a looser fragment tier, because
+verdict snippets truncate at 120 chars and can cut a token in half — across the
+serialized record (raw, forwarded, snippets) in one pass; `session_start` is
+marked `"mask_secrets": true` so a masked trace can never masquerade as a
+verbatim one. Default remains verbatim: the ADR-001 invariant is only ever
+relaxed by explicit choice. Wire traffic is never affected.
+
 ## 9. Lifecycle & failure modes
 
 - Startup: invalid policy → **refuse to start** (fail-closed; a typo must never

@@ -60,6 +60,16 @@ The benchmark numbers quoted are reproducible via `python benchmarks/run_bench.p
 - `docs/ARCHITECTURE.md`, `docs/THREAT_MODEL.md`, `SECURITY.md`, README v2
   (install path, Claude Desktop drop-in config, honest limitations)
 
+### Added — M8: hardening
+- `--mask-secrets`: opt-in at-rest masking of secret patterns across the trace
+  (raw frames, forwarded rewrites, redaction-verdict snippets) including a
+  fragment tier for tokens truncated by snippet limits; session marked
+  `mask_secrets: true`; default stays verbatim (ADR-001) — closes R-4 as an
+  operator choice
+- Latency methodology: interleaved A/B cycles + min-of-medians (sequential
+  direct→shielded runs let the second arm ride warm caches and could read a
+  spurious negative overhead); ROUNDS 7 → 15
+
 ### Fixed
 - POSIX exit-code propagation: signal deaths (-9) wrapped to 247 at the OS
   boundary, desyncing `session_end.exit_code` from the proxy's real status;
