@@ -568,7 +568,6 @@ class Proxy:
                         tool["description"] = masked
                         entry["enforced"] = "redacted-description"
                         changed = True
-            per_tool.append(entry)
 
         if not all_hits and not per_tool:
             return None, line

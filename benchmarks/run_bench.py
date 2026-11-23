@@ -253,7 +253,6 @@ async def main() -> int:
 
     cases: list[dict] = []
     for c in ENFORCE_ATTACK_CASES:
-        runner = {"E9": run_rugpull_case}.get(c[0], None)
         if c[0] in ("E7", "E8"):
             row = await run_description_case(*c)
         elif c[0] == "E9":

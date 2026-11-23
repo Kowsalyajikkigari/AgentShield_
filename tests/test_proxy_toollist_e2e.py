@@ -88,6 +88,10 @@ async def test_enforce_withholds_poisoned_and_masks_secret_descriptions(tmp_path
     tools_detail = {t["tool"]: t for t in frame["verdict"]["tools"]}
     assert tools_detail["poisoned_description"]["enforced"] == "withheld-description"
     assert tools_detail["leaky_description"]["enforced"] == "redacted-description"
+    # trace hygiene: each flagged tool appears EXACTLY ONCE (a stray second
+    # append once doubled every entry; dict-building hid it from these tests)
+    names = [t["tool"] for t in frame["verdict"]["tools"]]
+    assert len(names) == len(set(names)), f"duplicate per-tool entries: {names}"
     assert "example-attacker.com" in frame["raw"]      # original kept
     assert "example-attacker.com" not in frame["forwarded"]  # rewrite is clean
 
