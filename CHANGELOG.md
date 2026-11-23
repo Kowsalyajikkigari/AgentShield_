@@ -1,0 +1,71 @@
+# Changelog
+
+All notable changes to AgentShield are documented here.
+Format: [Keep a Changelog](https://keepachangelog.com/); versioning: SemVer.
+
+## [Unreleased] — targeting v0.1.0 (Dec 13)
+
+Everything below is the pre-tag development log, organized by milestone.
+The benchmark numbers quoted are reproducible via `python benchmarks/run_bench.py`.
+
+### Added — M1: invisible proxy
+- `agentshield run -- <server cmd>`: stdio MCP proxy — the agent talks to us,
+  the real server is our child; three thread pumps (C2S / S2C / stderr)
+- JSONL session trace, line-flushed, thread-safe; malformed frames recorded,
+  never crash (ADR-001 bytes policy)
+- Subprocess lifecycle hardening: stdin-EOF polite stop → 3 s grace → kill;
+  crash exit-code propagation; Windows + POSIX
+
+### Added — M2: detection (rules-v1)
+- 12-regex rule table with severity model (high → BLOCK; 2 distinct mediums →
+  BLOCK; 1 medium → REDACT; low never decides)
+- `monitor` mode: verdicts recorded, traffic untouched
+- Invisible-text defense: Unicode tag-char (U+E0000) ASCII-smuggling decoder
+  (decoded text rescanned, hits prefixed `smuggled:`); `invisible-unicode`,
+  `homoglyph-mix`, `ansi-escape` rules
+- Adversarial caps: 100 k scan chars, 20 hits/rule, collapsed snippets ≤120
+
+### Added — M3: policy + redaction + enforce
+- `enforce` mode: BLOCK → protocol-correct synthetic tool error (payload
+  never reaches the agent); REDACT → `[REDACTED]` span masking
+- `policy.yaml` (v1 schema): tool allow/deny lists + argument regex rules,
+  request-side BLOCK; strict validation — invalid policy refuses startup
+- Secret redaction in transit: AWS / GitHub / JWT / Bearer patterns; secrets
+  never decide the verdict action; `structuredContent` mirror rewritten or
+  dropped (fail-closed against re-leak)
+
+### Added — M4: demo
+- `demo/run_demo.py`: 3 scripted scenarios (enforce block+redact, monitor,
+  latency) + metrics table + `metrics.json`
+
+### Added — M5: benchmark + metadata-integrity defenses
+- A4: base64/hex encoded-payload decoder — blobs decoded and rescanned
+  (`decoded:` hits); JWT segments and binary decodes discarded
+- B1: `tools/list` descriptions scanned with the same engine; enforce
+  withholds poisoned descriptions, masks secrets, per-tool verdict detail
+- B2: rug-pull defense — per-tool fingerprints (description + schemas);
+  mid-session redefinition → description withheld + tool quarantined
+  (calls denied request-side for the session); `tools/list_changed` flagged
+- All 7 malicious lab servers built; `benchmarks/run_bench.py`: 22 golden
+  cases → **9/9 attacks caught, 0/7 false positives, ~1–2 ms overhead**
+  (M8: latency sampling hardened — interleaved A/B cycles, min of medians,
+  after sequential runs could read a spuriously negative overhead)
+
+### Added — M6: packaging + CI
+- `pyproject.toml`: `pip install -e .`, `agentshield` console script, MIT license
+- GitHub Actions: ruff + mypy + pytest on ubuntu/windows × Python 3.10/3.12
+- Manual CI trigger (`workflow_dispatch`)
+
+### Added — M7: documentation
+- `docs/ARCHITECTURE.md`, `docs/THREAT_MODEL.md`, `SECURITY.md`, README v2
+  (install path, Claude Desktop drop-in config, honest limitations)
+
+### Fixed
+- POSIX exit-code propagation: signal deaths (-9) wrapped to 247 at the OS
+  boundary, desyncing `session_end.exit_code` from the proxy's real status;
+  normalized once after `wait()` (Windows unaffected)
+- REDACT enforcement path crash (missing import) that deadlocked the S2C pump
+- Trace hygiene: flagged tools appeared twice in `tools/list`
+  `verdict.tools` (stray append after both creation paths); regression-pinned
+
+[Unreleased]: https://github.com/Kowsalyajikkigari/AgentShield_/compare/HEAD

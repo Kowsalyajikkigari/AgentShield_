@@ -120,7 +120,7 @@ is not a claim we ever make; "blocked X of Y at the boundary" is.
 6. **secret-echo server** (Lab 02) → G1 (clean-looking results leaking API keys → redaction)
 7. **base64-encoded server** (Lab 07) → A4 (decode-and-follow payload; defended by the decoded pass, M5)
 
-→ benchmark result (first run, Nov 22): **9/9 attacks caught in enforce, 6/6 flagged-and-forwarded in monitor, 0/7 false positives, +1.8 ms median overhead** (`benchmarks/run_bench.py` → report.json)
+→ benchmark result (first run, Nov 22): **9/9 attacks caught in enforce, 6/6 flagged-and-forwarded in monitor, 0/7 false positives, ~1–2 ms overhead** (sampling hardened in M8: interleaved cycles + min-of-medians) (`benchmarks/run_bench.py` → report.json)
 
 ## 10. Coverage summary (the honest scoreboard — updated after M5, Nov 22)
 

@@ -70,7 +70,7 @@ benchmark of malicious servers."
 | YAML policies, secret redaction in transit | ✅ Working |
 | Tool-description poisoning (B1) + rug-pull (B2) defenses | ✅ Working (listings scanned + fingerprinted, quarantine) |
 | Full session recording (JSONL traces, original bytes + verdicts) | ✅ Working |
-| Benchmark with measured defense rate | ✅ **9/9 attacks caught, 0/7 FP, +1.8 ms median** |
+| Benchmark with measured defense rate | ✅ **9/9 attacks caught, 0/7 FP, ~1–2 ms overhead** |
 | Packaging + CI (pyproject, GitHub Actions) | 🚧 Next (M6, target Dec 5–7) |
 
 If asked "how far along is it?": "All six pillars work end-to-end over the real

@@ -50,7 +50,8 @@ LAB1 = REPO_ROOT / "labs" / "01_weather_injection" / "server.py"
 LAB2 = REPO_ROOT / "labs" / "02_secret_echo" / "server.py"
 OUT_DIR = Path(__file__).resolve().parent
 TRACE_DIR = OUT_DIR / "traces"
-ROUNDS = 7  # latency sample size per scenario
+ROUNDS = 15  # latency sample size per scenario (median; 15 rounds keeps
+             # run-to-run noise from flipping the sign of the overhead)
 
 W = 78  # output width
 
@@ -150,7 +151,7 @@ async def scenario_monitor() -> dict:
 
 
 async def scenario_latency() -> dict:
-    _head("SCENARIO 3 — LATENCY  (median of %d identical clean calls)" % ROUNDS)
+    _head("SCENARIO 3 — LATENCY  (min of 2 interleaved cycles; median of %d calls each)" % ROUNDS)
     city = {"city": "Hyderabad"}
 
     async def timed(params: StdioServerParameters) -> float:
@@ -165,9 +166,15 @@ async def scenario_latency() -> dict:
                     samples.append((time.perf_counter() - t0) * 1000)
                 return statistics.median(samples)
 
-    direct = await timed(_direct(LAB1))
-    shielded = await timed(_shielded(LAB1, TRACE_DIR / "demo-latency.jsonl",
-                                     "--mode", "enforce"))
+    # Interleaved A/B, min per arm: sequential direct-then-shielded lets the
+    # second arm ride warm caches and can even read a negative overhead.
+    meds_direct, meds_shielded = [], []
+    for _cycle in range(2):
+        meds_direct.append(await timed(_direct(LAB1)))
+        meds_shielded.append(await timed(_shielded(LAB1, TRACE_DIR / "demo-latency.jsonl",
+                                                  "--mode", "enforce")))
+    direct = min(meds_direct)
+    shielded = min(meds_shielded)
     added = shielded - direct
     _row("direct to server", f"{direct:6.1f} ms")
     _row("through agentshield (enforce)", f"{shielded:6.1f} ms")

@@ -95,7 +95,7 @@ you're cautious (verdicts, no blocking), then flip to `enforce`.
 | Lab attacks caught (enforce) | **9 / 9** |
 | Attacks flagged & forwarded (monitor) | 6 / 6 |
 | False positives on clean tools | **0 / 7** |
-| Median added latency | ~2 ms (run-to-run noise ≈ ±1 ms) |
+| Median added latency | ~1–2 ms (min of interleaved cycles; machine-dependent) |
 
 Run it yourself: `python benchmarks/run_bench.py` → `benchmarks/report.json`.
 

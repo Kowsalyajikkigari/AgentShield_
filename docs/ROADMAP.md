@@ -12,9 +12,9 @@
 | M3 ✅ | Nov 20–22 (done early) | `policy.yaml` loader/validator (tool allow/deny + arg rules), AWS/GitHub/JWT/Bearer secret redaction, `enforce` mode (response BLOCK/REDACT + request-side policy BLOCK) | BLOCK actually blocks (responses AND requests); secrets masked in transit; 82 tests green |
 | **M4 DEMO FREEZE** 🎬 | Nov 28–30 | scripted end-to-end demo + metrics table v1 → **v1 DONE Nov 22**: `python demo/run_demo.py` (3 scenarios: enforce block+redact, monitor passthrough, latency) + Lab 02 secret-echo server; metrics.json + traces generated | script green: 2/2 attacks caught, 0 FP, ~0 ms overhead — GIF/screenshots + presented demo still pending Nov 30 |
 | **M5 Benchmark** ✅ | Dec 1–4 (DONE Nov 22 — A4/B2 defenses closed first) | all 7 malicious labs built (04 invisible-unicode, 05 homoglyph, 06 rug-pull, 07 base64); `python benchmarks/run_bench.py`: 22 golden cases (9 enforce / 6 monitor / 7 clean) + latency; 103 tests green | **9/9 attacks caught, 0/7 FP, +1.8 ms median overhead** — `benchmarks/report.json` reproducible from a clean clone |
-| **M6 Packaging + CI** | Dec 5–7 | pyproject, `pip install -e .`, GitHub Actions (ruff+mypy+pytest), tests green | fresh clone → install → demo runs |
-| **M7 Docs** | Dec 8–9 | README v2 + GIFs, THREAT_MODEL.md, SECURITY.md, ARCHITECTURE.md | another dev can install & run without asking us |
-| **M8 Hardening buffer** | Dec 10–11 | failure-mode tests, README fixes, scope debt | buffer consumed only for real defects |
+| **M6 Packaging + CI** ✅ | Dec 5–7 (DONE Nov 23) | pyproject, `pip install -e .`, GitHub Actions (ruff+mypy+pytest), tests green | fresh clone → install → demo runs; + POSIX exit-code fix, workflow_dispatch |
+| **M7 Docs** 🔄 | Dec 8–9 (core DONE Nov 23) | README v2 + GIFs, THREAT_MODEL.md, SECURITY.md, ARCHITECTURE.md | another dev can install & run without asking us — **docs written; CHANGELOG done; GIFs/screenshots still pending** |
+| **M8 Hardening buffer** 🔄 | Dec 10–11 (started Nov 23) | failure-mode tests, README fixes, scope debt | latency sampling hardened (ROUNDS 15 + interleaved A/B cycles, min-of-medians — sequential runs could read a spuriously negative overhead); R-4 trace-secret masking + GIFs next |
 | **M9 SHIP** 🚢 | Dec 12–13 | repo public, tag `v0.1.0`, publish (blog/Show HN/LinkedIn) | **PRODUCTION Dec 13** |
 
 ## Definition of DEMO-READY (Nov 30)

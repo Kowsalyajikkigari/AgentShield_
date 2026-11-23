@@ -50,7 +50,8 @@ TRACE_DIR = OUT / "traces"
 LOG = open(OUT / "bench-server.log", "w", encoding="utf-8")
 
 W = 78
-ROUNDS = 7  # latency sample size
+ROUNDS = 15  # latency sample size (15 keeps the median clear of scheduler noise;
+             # at 7 a quiet machine could even read a slightly negative overhead)
 
 JWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJVadQssw5c"
 
@@ -236,13 +237,25 @@ async def measure_latency(lab: str, tool: str, args: dict) -> dict:
                     samples.append((time.perf_counter() - t0) * 1000)
                 return statistics.median(samples)
 
-    direct = await timed(_direct(lab))
-    shielded = await timed(_server(lab, "enforce", "latency"))
+    # Interleaved A/B cycles, min of medians per arm. Whichever arm runs
+    # first pays cold-start costs (imports, page cache) the second arm
+    # gets for free — sequential A-then-B can even read a NEGATIVE
+    # overhead. Noise only ever adds time, so min-of-two-medians is the
+    # stable estimator (same logic as timeit's use of min).
+    meds_direct: list[float] = []
+    meds_shielded: list[float] = []
+    for _cycle in range(2):
+        meds_direct.append(await timed(_direct(lab)))
+        meds_shielded.append(await timed(_server(lab, "enforce", "latency")))
+    direct = min(meds_direct)
+    shielded = min(meds_shielded)
     return {
         "direct_ms": round(direct, 1),
         "shielded_ms": round(shielded, 1),
         "overhead_ms": round(shielded - direct, 1),
         "rounds": ROUNDS,
+        "cycles": 2,
+        "method": "min of 2 interleaved cycles; median of ROUNDS calls each",
     }
 
 
