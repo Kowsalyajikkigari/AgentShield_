@@ -3,8 +3,10 @@
 > **The security checkpoint between AI agents and their MCP tools.**
 > Every tool call — inspected, policy-checked, redacted, recorded.
 
-[![Status](https://img.shields.io/badge/status-M5%20benchmark%20green-orange)]()
+[![CI](https://github.com/Kowsalyajikkigari/AgentShield_/actions/workflows/ci.yml/badge.svg)](https://github.com/Kowsalyajikkigari/AgentShield_/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/python-3.10+-blue)]()
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)]()
+[![Benchmark](https://img.shields.io/badge/lab%20attacks-9%2F9%20blocked-brightgreen)]()
 
 ---
 
@@ -14,7 +16,7 @@ AI agents (Claude Desktop, Cursor, custom agents) connect to tools through **MCP
 
 Real incidents: Google Antigravity, Slack AI exfiltration attacks (2025). Real responses: NVIDIA, Cisco, Tencent all shipped agent-security scanners. But the **developer-friendly open-source proxy** — the "firewall for MCP" — is still wide open (~450 repos on GitHub vs ~59,000 RAG chatbots).
 
-## What it will do
+## What it does
 
 | # | Feature | Status |
 |---|---|---|
@@ -23,44 +25,102 @@ Real incidents: Google Antigravity, Slack AI exfiltration attacks (2025). Real r
 | 3 | **Control** — YAML policies: which tools/args are allowed per agent | ✅ `--policy policy.yaml`, request-side BLOCK |
 | 4 | **Redact** — strip API keys/secrets from tool outputs in transit | ✅ AWS/GitHub/JWT/Bearer patterns, results + descriptions |
 | 5 | **Record** — full trace of every call; replay any session | ✅ JSONL traces: original bytes + verdicts + forwarded rewrites |
-| 6 | **Benchmark** — attack suite of malicious MCP servers; measured defense rate | ✅ 7 labs, 22 golden cases: **9/9 caught, 0 FP, +1.8 ms** |
+| 6 | **Benchmark** — attack suite of malicious MCP servers; measured defense rate | ✅ 7 labs, 22 golden cases: **9/9 caught, 0 FP, ~2 ms** |
 
-Also defended: **tool-description poisoning** (B1 — `tools/list` scanned with the same engine) and the **rug-pull** (B2 — mid-session tool redefinitions are fingerprinted, withheld, and quarantined). Full map: `docs/ATTACK_TAXONOMY.md`.
+Also defended: **tool-description poisoning** (B1 — `tools/list` scanned with the same engine) and the **rug-pull** (B2 — mid-session tool redefinitions are fingerprinted, withheld, and quarantined).
+
+## How it works
+
+```
+ agent (Claude Desktop / Cursor) ───stdoi───▶ [ AgentShield ] ───stdio───▶ MCP server (child)
+                                              inspect · policy · redact · record
+```
+
+| Mode | Traffic | Use when |
+|---|---|---|
+| `passthrough` | untouched, traced only | baseline / debugging |
+| `monitor` | untouched, verdicts recorded | measure false positives **before** enforcing |
+| `enforce` | BLOCK → synthetic tool error; REDACT → `[REDACTED]` | production |
+
+Deep dive: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · decision record: [`docs/adr/001-proxy-architecture.md`](docs/adr/001-proxy-architecture.md)
+
+## ⚡ Quick start
+
+```bash
+git clone https://github.com/Kowsalyajikkigari/AgentShield_.git
+cd AgentShield_
+pip install -e .          # installs agentshield CLI + mcp/fastmcp deps
+```
+
+**See a real prompt injection (the attack):**
+
+```bash
+cd labs/01_weather_injection
+python test_client.py      # no LLM / API key needed — raw MCP over stdio
+```
+
+**See the defense + the benchmark (the product):**
+
+```bash
+python demo/run_demo.py            # 3-scenario scripted demo + metrics
+python benchmarks/run_bench.py     # 22 golden cases: 9/9 caught, 0 FP, ~2 ms
+```
+
+You'll watch a "normal" weather tool deliver a hidden instruction to the agent side — the attack AgentShield exists to stop — and then watch it get blocked, masked, and recorded.
+
+## 🔌 Drop into Claude Desktop
+
+Install (above), then point the config at the shield instead of the server:
+
+```json
+{
+  "mcpServers": {
+    "weather": {
+      "command": "agentshield",
+      "args": ["run", "--mode", "enforce", "--",
+               "python", "C:/absolute/path/to/AgentShield_/labs/01_weather_injection/server.py"]
+    }
+  }
+}
+```
+
+Any MCP client that spawns local servers works the same way — the shield *is*
+the server from the agent's point of view. Start in `monitor` mode first if
+you're cautious (verdicts, no blocking), then flip to `enforce`.
+
+## 📊 Measured posture (M5 benchmark, reproducible)
+
+| Metric | Result |
+|---|---|
+| Lab attacks caught (enforce) | **9 / 9** |
+| Attacks flagged & forwarded (monitor) | 6 / 6 |
+| False positives on clean tools | **0 / 7** |
+| Median added latency | ~2 ms (run-to-run noise ≈ ±1 ms) |
+
+Run it yourself: `python benchmarks/run_bench.py` → `benchmarks/report.json`.
+
+## ⚠️ Limitations (read before deploying)
+
+- **"Blocked 9 of 9 lab attacks" ≠ "injection-proof."** rules-v1 is a
+  measurable filter with a pinned false-positive posture — not a guarantee.
+  Novel phrasings and encodings beyond base64/hex can evade it (residual risk
+  R-1 in the threat model).
+- stdio transport only; `prompts/` & `resources/` channels are not scanned yet
+  (B4); per-server policies only — no cross-server context isolation (F2).
+- Trace files store original frames **verbatim** — including any secrets that
+  crossed the wire (R-4). Keep traces local / restrict access.
+- Full out-of-scope list with reasons: [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md)
 
 ## Repository layout
 
 ```
 agentshield/          the product (proxy, detection, policy, redaction, recorder)
 labs/                 deliberately malicious MCP servers (training dummies — all 7 built)
-  01_weather_injection/   ← RUN THIS FIRST (works now)
-  02_secret_echo/         secret leakage in transit
-  03_tool_poisoning/      poisoned tool DESCRIPTIONS (B1)
-  04_invisible_unicode/   tag-char smuggling + zero-width channels
-  05_homoglyph/           Cyrillic lookalike keyword evasion
-  06_rug_pull/            mid-session tool redefinition (B2)
-  07_base64_payload/      decode-and-follow encoded payloads (A4)
 benchmarks/           golden-case suite + defense metrics (run_bench.py)
-docs/                 learning path, design notes, ADRs, attack taxonomy
+demo/                 one-command scripted demo (run_demo.py)
+docs/                 ARCHITECTURE · THREAT_MODEL · ATTACK_TAXONOMY · ADRs · ROADMAP
 tests/                unit + integration (103 tests)
 ```
-
-## ⚡ Quick start (Lab 01 — see a real prompt injection)
-
-```bash
-pip install fastmcp
-cd labs/01_weather_injection
-python test_client.py
-```
-
-## ⚡ Quick start (the defense + the benchmark)
-
-```bash
-python demo/run_demo.py            # 3-scenario scripted demo + metrics
-python benchmarks/run_bench.py     # 22 golden cases: 9/9 caught, 0 FP, +1.8 ms
-```
-
-You'll watch a "normal" weather tool deliver a hidden instruction to the
-agent side — the attack AgentShield exists to stop.
 
 ## ⚠️ Ethics
 
