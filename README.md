@@ -32,7 +32,7 @@ Also defended: **tool-description poisoning** (B1 — `tools/list` scanned with 
 ## How it works
 
 ```
- agent (Claude Desktop / Cursor) ───stdoi───▶ [ AgentShield ] ───stdio───▶ MCP server (child)
+ agent (Claude Desktop / Cursor) ───stdio───▶ [ AgentShield ] ───stdio───▶ MCP server (child)
                                               inspect · policy · redact · record
 ```
 
