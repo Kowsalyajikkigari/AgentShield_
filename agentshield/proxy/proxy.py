@@ -232,6 +232,12 @@ class Proxy:
         exit_code = 0
         try:
             exit_code = child.wait()
+            # POSIX wait() reports signal deaths as negatives (e.g. -9 for
+            # SIGKILL), but a process exit status is unsigned 8-bit — the OS
+            # would wrap -9 to 247. Normalize here so the trace's session_end
+            # exit_code and our own exit status always agree (on Windows
+            # TerminateProcess already yields a positive 1).
+            exit_code &= 0xFF
         except KeyboardInterrupt:
             print("[agentshield] interrupted — shutting child down", file=sys.stderr)
             exit_code = 130
