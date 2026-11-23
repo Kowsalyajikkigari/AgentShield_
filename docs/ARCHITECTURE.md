@@ -1,0 +1,200 @@
+# 🏗️ AgentShield — Architecture
+
+> How the proxy works, for a developer reading the code for the first time.
+> Companion docs: `adr/001-proxy-architecture.md` (the decision record),
+> `ATTACK_TAXONOMY.md` (what we defend against), `ROADMAP.md` (status).
+> Last synced: M6 (Nov 2026). If the code and this file disagree, the code wins —
+> then fix this file.
+
+---
+
+## 1. Position — the one drawing that matters
+
+```
+   OUTSIDE OUR TURF                      OUR TURF ✂️                        OUTSIDE OUR TURF
+                     stdin/stdout                                              stdin/stdout
+ agent (LLM host) ─────────────────▶ [ AgentShield proxy ] ─────────────────▶  MCP server (child)
+ Claude Desktop,                     every frame crosses this process          fastmcp / lowlevel SDK
+ Cursor, our clients                 = where inspection plugs in               spawned by us, locally
+```
+
+The agent launches **us** as its MCP server (`agentshield run -- python server.py`);
+the real server is our **child process**. Everything the agent and the server ever
+exchange crosses our code — that interposition is the entire product.
+
+## 2. Core design (ADR-001, accepted)
+
+**Hybrid line-forwarding**: a dumb, auditable line pump owns framing and fidelity;
+a **semantic layer** parses only the three methods we police.
+
+| Layer | Owns | Deliberately does NOT |
+|---|---|---|
+| Forwarding core | line reads/writes, UTF-8 (`errors="replace"`), thread pumps, trace | understand JSON |
+| Semantic layer | `initialize`, `tools/list`, `tools/call` (+ their responses, + `tools/list_changed` notification) | touch any other method, `_meta`, extension fields |
+
+Why: MCP peers emit unknown methods and extension fields (`_meta.fastmcp.*`,
+`x-fastmcp-wrap-result` — observed in the wild). A full SDK re-host would drop or
+alter them; raw lines cannot. Fidelity is a security property here — a proxy that
+breaks protocol gets removed, and with it the defense.
+
+**Threads, not asyncio** (deliberate): blocking line reads are immune to the
+Windows stdin/ProactorEventLoop incompatibility, and each pump is small enough to
+audit at a glance.
+
+| Pump | Direction | Notes |
+|---|---|---|
+| C2S | agent stdin → child stdin | can emit synthetic policy BLOCKs to our stdout |
+| S2C | child stdout → agent stdout | scan + enforce rewrites happen here |
+| stderr | child stderr → our stderr | diagnostics; **our stdout carries protocol ONLY** |
+
+## 3. Module map
+
+```
+agentshield/
+├── cli.py             argparse: `run --mode --policy --trace -- <server cmd>`
+├── proxy/proxy.py     the pumps + semantic layer + enforcement (the heart, ~700 lines)
+├── detection/
+│   ├── rules.py       RULES: 12 compiled regexes + severity (data, not code)
+│   ├── scanner.py     scan(text) -> Verdict — 3 passes + secret findings + caps
+│   ├── stego.py       Unicode tag-char (U+E0000) "ASCII smuggling" decoder
+│   └── decoders.py    base64/hex blob decoder ("decode and follow" payloads)
+├── policy/policy.py   YAML loader/validator; tool allow/deny + arg regex rules
+├── redaction/patterns.py  secret patterns + span masking (content + descriptions)
+└── recorder/trace.py  thread-safe JSONL writer (line-flushed)
+```
+
+Dependency rule: `proxy` → `detection`/`policy`/`redaction`/`recorder`; engines
+never import the proxy. `scan()` is **pure and total** (never raises on input) —
+the pump can call it inline on every frame without a failure-mode branch.
+
+## 4. Frame lifecycle — a `tools/call` in enforce mode
+
+```
+ agent                     AgentShield                                    server (child)
+   │  tools/call id=7         │                                               │
+   ├─────────────────────────▶│ _inspect_request:                             │
+   │                          │   policy.check_tool + inspect_arguments       │
+   │                          │   hits ──▶ decide() ──▶ BLOCK?                │
+   │   ◀─ synthetic error ────│   YES: request NEVER forwarded (enforced=     │
+   │      (isError=true)      │        blocked-request | quarantined)         │
+   │                          │   NO: remember id=7, forward ─────────────────▶│
+   │                          │                                               │ tool runs
+   │                          │◀──────────────────── response id=7 ───────────┤
+   │                          │ _process_response:                            │
+   │                          │   _result_text: content[].text joined by \n   │
+   │                          │   scan(): 3 passes (below) ──▶ Verdict        │
+   │                          │   BLOCK ─▶ synthetic tool error               │
+   │   ◀─ error / masked ─────│   REDACT─▶ apply_redactions (span math)       │
+   │                          │ trace: raw=ORIGINAL, forwarded=what agent got │
+```
+
+ID correlation is ours (ADR-001 obligation): `_pending_calls` / `_pending_listings`
+remember in-flight request ids so the matching response gets scanned; ids may be
+int **or strings** — never assume ints.
+
+## 5. The scan pipeline (detection/scanner.py)
+
+One `scan(text)` call, three passes over the same rule table, then secret findings:
+
+| Pass | What | Hits prefixed |
+|---|---|---|
+| 1. visible | RULES over the text as-is | (plain) |
+| 2. hidden | tag-char runs (8+) decoded to ASCII, rescanned | `smuggled:` |
+| 3. encoded | base64 (≥24 ch) / hex (≥48 ch) blobs decoded, rescanned | `decoded:` |
+| findings | AWS / GitHub / JWT / Bearer patterns | `secret-*` (severity "redact") |
+
+Decode-and-rescan symmetry: an invisible or encoded channel is scanned **like real
+text** — the trace shows exactly which layer fired. Binary/garbage decodes are
+discarded; JWT segments are skipped (the redaction layer owns tokens).
+
+**Verdict policy** — explainable in one breath:
+
+```
+any HIGH hit               → BLOCK
+≥ 2 DISTINCT medium rules  → BLOCK      (independent signals escalate)
+exactly 1 medium rule      → REDACT
+low only / nothing         → ALLOW      (low never decides alone)
+```
+
+Secrets **never** decide the action — masking ≠ blocking (a legitimate ops tool
+echoing a key is suspicious, not an attack).
+
+Adversarial-resilience caps: 100 k chars scanned, 20 hits/rule, 5 decoded blobs,
+5 smuggled runs, snippets collapsed to ≤120 chars (trace hygiene: evidence, not
+payload re-delivery).
+
+## 6. The three modes — behavior matrix
+
+| Event | passthrough | monitor | enforce |
+|---|---|---|---|
+| Any frame | forward untouched, trace only | forward untouched, verdicts traced | teeth (below) |
+| tools/call response BLOCK | — | verdict recorded | synthetic tool error; payload withheld |
+| REDACT / secret findings | — | reported only | spans → `[REDACTED]` in `content[].text` |
+| tools/call request policy violation | — | verdict recorded, forwarded | request dropped; synthetic error |
+| tools/list poisoned description (B1) | — | verdict + per-tool detail | description replaced by warning; tool stays listed |
+| tools/list redefined tool (B2) | — | redefinition flagged | description withheld + tool QUARANTINED (calls denied rest of session) |
+| `tools/list_changed` notification | — | flagged in trace | same (next listing fingerprint-compared) |
+
+Monitor's promise is absolute: **traffic bytes are never modified** in either
+direction — it is the measure-FP-before-enforcing deployment gate.
+
+Enforcement is **prevention, not notification**: BLOCK arrives as a natural MCP
+tool error (`isError: true`) naming the rules; the agent never sees the payload.
+
+## 7. B2 tool-integrity fingerprints
+
+Every `tools/list` response is fingerprinted per tool:
+`sha256( canonical-json{description, inputSchema, outputSchema} )`. A fingerprint
+**change** mid-session is the rug-pull: the user approved the original tool, not
+this one → high-severity `tool-redefinition` hit → (enforce) description withheld
++ name added to `_quarantined_tools` → later calls to it are blocked request-side.
+Fingerprint comparison is unconditional after a `tools/list_changed`
+notification, so a redefinition cannot hide behind an unseen event.
+
+## 8. Trace format (recorder/trace.py)
+
+JSONL, one record per line, flushed per line (tail-able live):
+
+```jsonc
+{"ts": "...", "event": "session_start", "argv": [...], "pid": 1234}
+{"ts": "...", "dir": "S2C", "type": "response", "id": 7,
+ "raw": "<ORIGINAL frame bytes>",              // never rewritten (ADR-001)
+ "verdict": {"action": "BLOCK", "engine": "rules-v1", "hits": [...],
+             "redactions": [...], "enforced": "blocked"},   // monitor/enforce only
+ "forwarded": "<what the agent actually received>"}         // present only if rewritten
+{"ts": "...", "event": "session_end", "exit_code": 0, "frames": 12}
+```
+
+Invariants: original bytes survive every rewrite; invalid JSON lines are recorded
+as `"type": "malformed"` (never dropped, never crash); the proxy's own exit code
+is normalized to 8-bit so `session_end.exit_code` always equals the real process
+status (POSIX signal deaths like -9 wrap to 247 at the OS boundary).
+
+## 9. Lifecycle & failure modes
+
+- Startup: invalid policy → **refuse to start** (fail-closed; a typo must never
+  silently weaken enforcement). Server spawn failure → exit 127.
+- Shutdown: agent hangs up (stdin EOF) → close child's stdin (polite stop) →
+  3 s grace → `kill()` → 2 s wait. Child crash mid-session → exit code propagated,
+  `session_end` still written, no hang.
+- Detector: `scan()` is total — it cannot raise on input; a 100 k-char adversarial
+  result is truncated and flagged, not a crash.
+
+## 10. Known limits (honest scoreboard)
+
+stdio transport only (no HTTP/session concerns); `tools/*` channel only —
+`prompts/` and `resources/` payloads pass unscanned today (taxonomy B4, planned);
+no LLM-as-judge (rules-only v1 by scope cut); per-server policy only (no shared
+context isolation across servers). Full list with reasons: `THREAT_MODEL.md`.
+
+## 11. Design decisions at a glance
+
+| Decision | Why | Where |
+|---|---|---|
+| Hybrid line-forwarding (not SDK re-host) | unknown methods/`_meta` must pass unchanged | ADR-001 |
+| Threads, not asyncio | Windows stdin compat; auditable pumps | ADR-001 |
+| Rules-only v1 (no LLM judge) | measurable, free, explainable; FP posture pinnable in tests | PLAN scope cuts |
+| Same severity model everywhere (rules, args, listings) | one mental model: high→BLOCK, 2 mediums→BLOCK, 1→REDACT | scanner.decide |
+| Secrets never decide the action | masking ≠ blocking | redaction module |
+| Monitor never modifies bytes | trust before enforcement | proxy modes |
+| Trace keeps originals, rewrites ride in `forwarded` | auditability beats tidiness | ADR-001 |
