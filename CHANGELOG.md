@@ -71,6 +71,11 @@ The benchmark numbers quoted are reproducible via `python benchmarks/run_bench.p
   spurious negative overhead); ROUNDS 7 → 15
 
 ### Fixed
+- packaging: `pip install -e .` failed outright on stock Python 3.10 — the
+  bundled pip 21.2.3 predates PEP 660 (pyproject-only editable installs:
+  "setup.py or setup.cfg not found"); CI never saw it (Actions ships modern
+  pip). Found via a fresh-clone stranger test; README quickstart now creates
+  a venv and upgrades pip first
 - POSIX exit-code propagation: signal deaths (-9) wrapped to 247 at the OS
   boundary, desyncing `session_end.exit_code` from the proxy's real status;
   normalized once after `wait()` (Windows unaffected)

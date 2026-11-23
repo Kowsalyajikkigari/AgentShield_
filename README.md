@@ -49,7 +49,10 @@ Deep dive: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · decision record: [`
 ```bash
 git clone https://github.com/Kowsalyajikkigari/AgentShield_.git
 cd AgentShield_
-pip install -e .          # installs agentshield CLI + mcp/fastmcp deps
+python -m venv .venv
+.venv\Scripts\activate              # Windows (source .venv/bin/activate on macOS/Linux)
+python -m pip install --upgrade pip  # editable installs need pip >= 21.3 (stock 3.10 ships 21.2)
+pip install -e .                     # agentshield CLI + mcp/fastmcp deps
 ```
 
 **See a real prompt injection (the attack):**
