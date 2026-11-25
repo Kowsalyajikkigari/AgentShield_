@@ -5,13 +5,13 @@
 > reaches the LLM — like a firewall for the agent-tool boundary.
 
 **Author:** Kowsalya Jikkigari
-**Status:** In active development (started Aug 2025). Lab/demo layer works; the
-proxy, detector, policy engine, and benchmark suite are being built over a
-6-week plan (see README + `docs/00-PLAN-30DAY.md`).
+**Status:** v0.1.0 in final hardening (started Aug 2025, re-baselined Nov 2026).
+All six pillars run end-to-end over the real MCP protocol and the benchmark
+measures them; public release targeted Dec 13 (see README + `docs/ROADMAP.md`).
 
 ---
 
-## 1. Resume entry — current (honest, use while building)
+## 1. Resume entry — early version (historical: written before the pillars ran)
 
 **AgentShield — MCP Security Proxy** *(Personal project, in development)*
 Python · MCP (Model Context Protocol) · asyncio · prompt-injection defense
@@ -27,7 +27,7 @@ Python · MCP (Model Context Protocol) · asyncio · prompt-injection defense
   YAML-based per-agent tool policies, secret redaction in transit, full session
   recording/replay, and a measurable attack-suite benchmark for defense rates.
 
-## 2. Resume entry — target (swap in when proxy + detection work)
+## 2. Resume entry — current (use this: every feature below runs and is benchmarked)
 
 **AgentShield — Open-Source Security Layer for AI Agents** *(Python, MCP)*
 
@@ -36,11 +36,11 @@ Python · MCP (Model Context Protocol) · asyncio · prompt-injection defense
   enter the model's context window.
 - Enforced YAML-defined per-agent policies (allowed tools/arguments), redacted
   secrets (API keys, tokens) from outputs in transit, and recorded full session
-  traces with replay for auditing.
+  traces for auditing (original bytes + verdicts + what was forwarded).
 - Built a benchmark suite of deliberately malicious MCP servers and measured
   the proxy's attack-blocking rate against them.
 
-*(Only use this version when the features above actually run.)*
+*(Verified 2026-11-25: all of the above run — see `benchmarks/report.json` and `git log`.)*
 
 ---
 
@@ -71,12 +71,14 @@ benchmark of malicious servers."
 | Tool-description poisoning (B1) + rug-pull (B2) defenses | ✅ Working (listings scanned + fingerprinted, quarantine) |
 | Full session recording (JSONL traces, original bytes + verdicts) | ✅ Working |
 | Benchmark with measured defense rate | ✅ **9/9 attacks caught, 0/7 FP, ~1–2 ms overhead** |
-| Packaging + CI (pyproject, GitHub Actions) | 🚧 Next (M6, target Dec 5–7) |
+| Packaging + CI (pyproject, GitHub Actions: ruff + mypy + pytest on ubuntu/windows × 3.10/3.12) | ✅ Done (M6, Nov 23) |
+| Docs (ARCHITECTURE, THREAT_MODEL, SECURITY, CHANGELOG) | ✅ Written (M7; screenshots/GIFs pending) |
 
 If asked "how far along is it?": "All six pillars work end-to-end over the real
 MCP protocol, and the benchmark suite measures it — 9 of 9 attack servers
-caught with zero false positives and about 2 ms overhead. What remains before
-the public v0.1.0 is packaging, CI, and docs (target Dec 13)."
+caught with zero false positives and about 2 ms overhead. Packaging, CI and
+the core docs are done; what remains before the public v0.1.0 (target Dec 13)
+is the final hardening pass, screenshots, and the release itself."
 
 ## 5. Skills / keywords this project demonstrates
 

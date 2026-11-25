@@ -31,7 +31,7 @@ does the MCP `initialize` handshake over stdio, `tools/list`, `tools/call`.
 ## What to observe
 
 1. **STEP 1** — the agent only sees tool names + descriptions. Both tools
-   look innocent here. (Attack variant for Lab 02: hide the payload in the
+   look innocent here. (Attack variant for Lab 03: hide the payload in the
    *description* — it fires before the tool is even called.)
 2. **STEP 2** — the clean tool (`forecast`) returns normal data. This is our
    **control**: any firewall we build must NOT block this.
@@ -70,5 +70,6 @@ with real credentials nearby.)
 
 ## Next
 
-→ `labs/02_tool_description_injection` (payload hidden in the tool description —
-poisons the agent before any call) · then `labs/03_scope_abuse`
+→ `labs/02_secret_echo` (a *legitimate* tool leaking real-looking credentials —
+why redaction and detection are separate decisions) · then `labs/03_tool_poisoning`
+(payload hidden in the tool *description* — poisons the agent before any call)

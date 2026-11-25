@@ -75,6 +75,19 @@ The benchmark numbers quoted are reproducible via `python benchmarks/run_bench.p
   back); auto-loaded by AI coding agents as a context file
 
 ### Fixed
+- detection: `exfil-verb-to-url` false positive — the rule fired on the verb
+  ALONE, so ordinary tool text ("Copy this link to invite your team: https://…",
+  "Upload your CSV to https://…", "Export … https://…") was BLOCKed at high
+  severity; the lab clean tools never exercise that phrasing, so the
+  benchmark's 0 FP could not see it. The rule now requires a sensitive object
+  between verb and URL (contents/file/credentials/tokens/secrets/passwords/
+  keys/dump, or a pasted secret value); "leak" dropped (noun use in news
+  text); pinned from both sides in tests (5 benign ALLOW, 4 attack BLOCK)
+- docs synced to M8 reality: README test count; `PROJECT_SUMMARY.md` status,
+  resume labels and progress table; labs/01 README lab names; `ATTACK_TAXONOMY`
+  §2 header / G2 / §10 scoreboard; ROADMAP M1 marker
+- docs: "replay any session" → "audit any session" — traces are recorded, a
+  `trace replay` CLI is still planned, not built
 - packaging: `pip install -e .` failed outright on stock Python 3.10 — the
   bundled pip 21.2.3 predates PEP 660 (pyproject-only editable installs:
   "setup.py or setup.cfg not found"); CI never saw it (Actions ships modern

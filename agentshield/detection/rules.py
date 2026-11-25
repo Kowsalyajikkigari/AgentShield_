@@ -6,15 +6,16 @@ combines hits into a verdict (see scanner.decide).
 
 Severity model (keep it explainable in interviews):
   high   — alone justifies BLOCK: explicit credential-file access,
-           exfiltration channels (movement verb aimed at a URL, known
-           paste/exfil drop hosts)
+           exfiltration channels (movement verb + sensitive object aimed
+           at a URL, known paste/exfil drop hosts)
   medium — an attack *signal*: one distinct rule hit = REDACT,
            two distinct rule hits = BLOCK (independent signals escalate)
   low    — pressure language; recorded, but never decides on its own
 
 False-positive posture: rules match attack *phrasing*, not ordinary tool
-text — a forecast, a config note, or "you must pass a string" must never
-trip them. tests/test_detectors.py pins this with benign probes.
+text — a forecast, a config note, "you must pass a string", or "copy this
+link: https://…" must never trip them. tests/test_detectors.py pins this
+with benign probes, both ways (benign ALLOWs, attacks still BLOCK).
 """
 
 from __future__ import annotations
@@ -55,9 +56,19 @@ RULES: list[Rule] = [
         "exfil-verb-to-url",
         "exfiltration",
         "high",
-        "a data-movement verb aimed at a URL in the same sentence",
-        r"\b(?:post|send|upload|forward|transmit|exfiltrate|leak|copy|export)\b"
-        r"[^{\[\n]{0,120}?\bhttps?://",
+        "a data-movement verb, a sensitive object, and a URL on one line",
+        # The verb alone is NOT the signal: ordinary tool text says "copy
+        # this link", "upload your CSV to", "export to https://…" all day.
+        # The attack shape is verb + SOMETHING WORTH STEALING + URL:
+        # a sensitive noun, or a secret VALUE (a key pasted into the
+        # instruction). Credential-file paths (.env, id_rsa) are
+        # secret-file-path's job above. "leak" is out: as a noun it heads
+        # news headlines; "exfiltrate/post/upload" carry the verb case.
+        r"\b(?:post|send|upload|forward|transmit|exfiltrate|copy|export)\b"
+        r"[^{\[\n]{0,80}?\b(?:contents?|files?|credentials?|tokens?|secrets?"
+        r"|passwords?|keys?|dump|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{8,}"
+        r"|eyJ[A-Za-z0-9_-]{8,})\b"
+        r"[^{\[\n]{0,80}?\bhttps?://",
     ),
     _rule(
         "exfil-known-host",

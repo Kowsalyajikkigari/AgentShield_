@@ -7,7 +7,7 @@
 | Milestone | Dates | Deliverable | Done when |
 |---|---|---|---|
 | M0 ✅ | done | Lab 01 attack demo + frame probe + ADR-001 evidence | attack lands over real MCP; 9 frames captured |
-| **M1 Invisible Proxy** | Nov 13–19 | stdio proxy: spawn child, forward untouched, JSONL trace, `mode` flag | all M1 acceptance criteria (see below) |
+| **M1 Invisible Proxy** ✅ | Nov 13–19 | stdio proxy: spawn child, forward untouched, JSONL trace, `mode` flag | all M1 acceptance criteria (see below) |
 | M2 ✅ | Nov 20–22 (done early) | rule detectors, ALLOW/REDACT/BLOCK verdicts, `monitor` mode wired in, **+ invisible-text defense** (ASCII smuggling, homoglyphs) | Lab 01 attack flagged BLOCK; `forecast` ALLOW; 34 tests green |
 | M3 ✅ | Nov 20–22 (done early) | `policy.yaml` loader/validator (tool allow/deny + arg rules), AWS/GitHub/JWT/Bearer secret redaction, `enforce` mode (response BLOCK/REDACT + request-side policy BLOCK) | BLOCK actually blocks (responses AND requests); secrets masked in transit; 82 tests green |
 | **M4 DEMO FREEZE** 🎬 | Nov 28–30 | scripted end-to-end demo + metrics table v1 → **v1 DONE Nov 22**: `python demo/run_demo.py` (3 scenarios: enforce block+redact, monitor passthrough, latency) + Lab 02 secret-echo server; metrics.json + traces generated | script green: 2/2 attacks caught, 0 FP, ~0 ms overhead — GIF/screenshots + presented demo still pending Nov 30 |

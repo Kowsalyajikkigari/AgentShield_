@@ -24,7 +24,7 @@ Real incidents: Google Antigravity, Slack AI exfiltration attacks (2025). Real r
 | 2 | **Inspect** — detect injection payloads in tool results before they reach the LLM | ✅ rules-v1 + invisible-text (stego/homoglyph/ANSI) + base64/hex decode pass |
 | 3 | **Control** — YAML policies: which tools/args are allowed per agent | ✅ `--policy policy.yaml`, request-side BLOCK |
 | 4 | **Redact** — strip API keys/secrets from tool outputs in transit | ✅ AWS/GitHub/JWT/Bearer patterns, results + descriptions |
-| 5 | **Record** — full trace of every call; replay any session | ✅ JSONL traces: original bytes + verdicts + forwarded rewrites |
+| 5 | **Record** — full trace of every call; audit any session | ✅ JSONL traces: original bytes + verdicts + forwarded rewrites |
 | 6 | **Benchmark** — attack suite of malicious MCP servers; measured defense rate | ✅ 7 labs, 22 golden cases: **9/9 caught, 0 FP, ~2 ms** |
 
 Also defended: **tool-description poisoning** (B1 — `tools/list` scanned with the same engine) and the **rug-pull** (B2 — mid-session tool redefinitions are fingerprinted, withheld, and quarantined).
@@ -124,7 +124,7 @@ labs/                 deliberately malicious MCP servers (training dummies — a
 benchmarks/           golden-case suite + defense metrics (run_bench.py)
 demo/                 one-command scripted demo (run_demo.py)
 docs/                 ARCHITECTURE · THREAT_MODEL · ATTACK_TAXONOMY · ADRs · ROADMAP
-tests/                unit + integration (103 tests)
+tests/                unit + integration (118 tests)
 ```
 
 ## ⚠️ Ethics

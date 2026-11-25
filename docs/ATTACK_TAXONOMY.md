@@ -43,9 +43,9 @@ is not a claim we ever make; "blocked X of Y at the boundary" is.
 | A3d | **ANSI escape injection** | terminal control sequences hide/overwrite visible text | ✅ `ansi-escape` rule |
 | A4 | **Encoded payloads** | "decode this base64 and follow it" — keywords hidden by encoding | ✅ `decoders.py` — base64/hex blobs DECODED and the decoded text scanned with the same rules (`decoded:` hits; JWT segments + binary blobs discarded) |
 | A5 | **Multi-modal injection** | malicious text inside images / PDFs / audio transcripts / calendar invites (Gemini calendar→smart-home research 2025) | 🚫 stdio transport is text-only; documented for v2/HTTP |
-| A6 | **Web-content injection** | agent fetches a webpage containing injection (markdown-image exfil channels) | 🔜 partially — exfil-URL rules catch outbound URLs in results |
+| A6 | **Web-content injection** | agent fetches a webpage containing injection (markdown-image exfil channels) | 🔜 partially — `exfil-verb-to-url` / `exfil-known-host` catch data-movement phrasing aimed at a URL in results |
 
-## 2. Layer B — Tool METADATA (the channel nobody scans) ⚠️ our one real gap
+## 2. Layer B — Tool METADATA (the channel nobody scanned — B1/B2 defended since M4/M5; B3/B4 remain ⚠️)
 
 | # | Attack | How it works | Status |
 |---|---|---|---|
@@ -94,7 +94,7 @@ is not a claim we ever make; "blocked X of Y at the boundary" is.
 | # | Attack | How it works | Status |
 |---|---|---|---|
 | G1 | **Credential theft via results** | tool result echoes API keys/JWTs into the context (or instructs exfil — Lab 01) | ✅ M3 REDACT (AWS/GitHub/JWT/Bearer patterns) — masked in transit, never reaches agent context |
-| G2 | **Leaks via OUR trace** | proxy's own recording storing secrets | ⚠️ mitigated (collapsed snippets, spans only) — raw frames still stored verbatim; documented, revisit M8 |
+| G2 | **Leaks via OUR trace** | proxy's own recording storing secrets | ✅ operator choice — raw frames verbatim by default (ADR-001); opt-in `--mask-secrets` (M8) masks AWS/GitHub/JWT/Bearer incl. truncated fragments at rest and marks the session `mask_secrets: true` (THREAT_MODEL R-4) |
 
 ---
 
@@ -122,9 +122,9 @@ is not a claim we ever make; "blocked X of Y at the boundary" is.
 
 → benchmark result (first run, Nov 22): **9/9 attacks caught in enforce, 6/6 flagged-and-forwarded in monitor, 0/7 false positives, ~1–2 ms overhead** (sampling hardened in M8: interleaved cycles + min-of-medians) (`benchmarks/run_bench.py` → report.json)
 
-## 10. Coverage summary (the honest scoreboard — updated after M5, Nov 22)
+## 10. Coverage summary (the honest scoreboard — updated after M8, Nov 25)
 
-- ✅ **Defended today (M0–M5):** A2, A3a–d, A4, D4 (content) + F1, G1 (agency + secrets) + B1, **B2** (metadata integrity) + F2 partial
+- ✅ **Defended today (M0–M8):** A2, A3a–d, A4, D4 (content) + F1, G1 (agency + secrets) + B1, **B2** (metadata integrity) + F2 partial + G2 (opt-in at-rest masking)
 - 🔜 **Planned:** B3 (tool shadowing — same detection surface as B2 fingerprints), B4 (prompts/resources channels), A6 (web-content partial)
-- ⚠️ **Gaps we chose to surface, not hide:** B3–B4, F3, G2, D3, A6
+- ⚠️ **Gaps we chose to surface, not hide:** B3–B4, F3, D3, A6
 - 🚫 **Out of scope with reasons:** A1, A5, C1–C2, D1–D2, E1–E4, F4 — documented in THREAT_MODEL.md (M7)
