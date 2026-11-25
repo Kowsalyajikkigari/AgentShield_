@@ -69,6 +69,10 @@ The benchmark numbers quoted are reproducible via `python benchmarks/run_bench.p
 - Latency methodology: interleaved A/B cycles + min-of-medians (sequential
   direct→shielded runs let the second arm ride warm caches and could read a
   spurious negative overhead); ROUNDS 7 → 15
+- `AGENTS.md` (repo root): agent briefing — architecture essentials, the
+  never-break invariants, labs→benchmark map, known issues/doc drift, and the
+  owner working contract (understand → review → change one thing → explain
+  back); auto-loaded by AI coding agents as a context file
 
 ### Fixed
 - packaging: `pip install -e .` failed outright on stock Python 3.10 — the
