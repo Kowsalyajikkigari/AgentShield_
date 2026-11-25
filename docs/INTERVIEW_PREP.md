@@ -271,3 +271,8 @@ traffic untouched — measure false positives BEFORE blocking),
 | evidence over claims | "blocked X of Y", never "injection-proof" |
 | monitor-before-enforce | measure FP on real traffic before blocking |
 | fingerprinting | hash of a tool's definition to detect mid-session swaps |
+| agent sandbox | a throwaway, isolated computer the agent runs code in — none of your files or secrets inside, destroyed afterward |
+| input vs. output defense | AgentShield guards what reaches the model; a sandbox limits what the agent can do — you want both |
+| defense in depth | independent layers, so one layer's miss is not the whole breach |
+| blast radius | the damage possible when a control fails — sandboxes and least privilege shrink it |
+| least privilege | give only the permissions needed — policy allowlists, scoped tokens and sandboxes are all this idea |
