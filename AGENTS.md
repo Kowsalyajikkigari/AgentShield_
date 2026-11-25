@@ -183,6 +183,22 @@ and R-4 masking done; failure-mode tests + scope debt next). M9 ship `v0.1.0` ta
 Out of scope by decision: HTTP transport, `prompts/`/`resources/` channels (B4, planned),
 LLM-as-judge (stretch), cross-server context isolation (v2).
 
+**Week plan agreed 2026-11-25 — ship `v0.1.0` by Sun Nov 29.** Owner's requirements (not
+negotiable): he drives the tests himself, runs it in a real environment himself, and can
+understand the output. Thu 26 — hardening fixes (S2C `finally: _shutdown()`; guard
+`tool in _quarantined_tools` with `isinstance`) + failure-mode tests + a one-page
+"what to look for" checklist; owner runs demo/bench/real-server himself. Fri 27 — build
+`agentshield trace explain` (incident report per BLOCK/REDACT: HOW = rule descriptions, WHERE
+from = tool + direction, WHICH text = snippet, RISK = category → plain words, HANDLED =
+enforced) — the owner's stated requirement ("the output is not yes/no"); owner reads a trace
+with it. Sat 28 — real environment in the owner's hands (filesystem server via npx; optionally
+pi with a tool through the shield) + pre-flight (fresh-clone test, secrets-in-history scan,
+version → 0.1.0, docs). Sun 29 — tag `v0.1.0`, repo public; owner does a solo fresh-clone run
+with no help. **The only new feature this week is `trace explain`.** v0.2 queue: incident
+report inside the proxy verdict, `trace replay`, LLM-judge eval, HTTP transport. The
+real-server smoke script is uncommitted at `%TEMP%\agentshield_real\real_server_smoke.py` —
+move into `benchmarks/` once the owner agrees.
+
 ## 8. Vocabulary (use these exact terms)
 
 C2S / S2C · pump · frame · verdict · hit · span · enforce / monitor / passthrough ·
