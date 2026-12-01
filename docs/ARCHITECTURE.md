@@ -90,7 +90,11 @@ the pump can call it inline on every frame without a failure-mode branch.
 
 ID correlation is ours (ADR-001 obligation): `_pending_calls` / `_pending_listings`
 remember in-flight request ids so the matching response gets scanned; ids may be
-int **or strings** — never assume ints.
+int **or strings** — never assume ints. The id is attacker-chosen, so the sets never
+hold it raw: every lookup goes through `_id_key(rid)` (str → str; numbers keep
+`1 == 1.0`; bool excluded; anything else keyed by canonical JSON text). A list or
+dict id is therefore just "not a pending call" — forwarded and traced like any
+unknown id, never a crash (review A2).
 
 ## 5. The scan pipeline (detection/scanner.py)
 

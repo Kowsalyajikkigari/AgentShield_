@@ -137,6 +137,22 @@ def _tool_fingerprint(tool: dict) -> str | None:
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
+def _id_key(rid: object) -> tuple[str, object]:
+    """Hashable correlation key for an UNTRUSTED JSON-RPC id (review A2).
+
+    The id is attacker-controlled on the response side, and Python sets need
+    hashable members — so the raw value is never put in one. str stays str;
+    numbers keep numeric equality (1 == 1.0, as JSON-RPC intends) but bool is
+    NOT a number here, since ``True == 1`` would alias a reply to another call;
+    anything else (list, dict, null, ...) is keyed by its canonical JSON text.
+    """
+    if isinstance(rid, str):
+        return ("str", rid)
+    if isinstance(rid, (int, float)) and not isinstance(rid, bool):
+        return ("num", rid)
+    return ("json", json.dumps(rid, sort_keys=True, ensure_ascii=False))
+
+
 class Proxy:
     """stdio proxy: the agent's 'server' is us; the real server is our child."""
 
@@ -170,10 +186,11 @@ class Proxy:
         # ids of in-flight tools/call requests (monitor mode) so the matching
         # S2C response can be scanned. Set add/discard from the two pump
         # threads are single C-level ops under the GIL — atomic enough here.
-        self._pending_calls: set = set()
+        # Members are _id_key(rid) keys, never raw ids (review A2).
+        self._pending_calls: set[tuple[str, object]] = set()
         # ids of in-flight tools/list requests (B1 defense): responses carry
         # tool DESCRIPTIONS — agent-readable text that must be scanned too.
-        self._pending_listings: set = set()
+        self._pending_listings: set[tuple[str, object]] = set()
         # B2 tool-integrity: fingerprint of each tool seen in a listing
         # (name -> digest of description+schema). A mid-session CHANGE is
         # the rug-pull: the user approved the original, not the new one.
@@ -404,9 +421,9 @@ class Proxy:
             return
         method = doc.get("method")
         if method == "tools/call":
-            self._pending_calls.add(doc["id"])
+            self._pending_calls.add(_id_key(doc["id"]))
         elif method == "tools/list":
-            self._pending_listings.add(doc["id"])
+            self._pending_listings.add(_id_key(doc["id"]))
 
     def _scan_response(self, line: str) -> dict | None:
         """Scan a tools/call response, verdict only (kept for tests/readers)."""
@@ -435,12 +452,15 @@ class Proxy:
         rid = doc.get("id")
         if rid is None:
             return self._process_notification(doc, line)
-        if rid in self._pending_listings:
-            self._pending_listings.discard(rid)
+        # Correlate through a hashable key, never the raw (attacker-chosen) id:
+        # a list/dict id must not crash the lookup, and `true` must not alias 1.
+        key = _id_key(rid)
+        if key in self._pending_listings:
+            self._pending_listings.discard(key)
             return self._process_tools_list(doc, line)
-        if rid not in self._pending_calls:
+        if key not in self._pending_calls:
             return None, line
-        self._pending_calls.discard(rid)
+        self._pending_calls.discard(key)
         text = _result_text(doc.get("result"))
         if text is None:
             return None, line

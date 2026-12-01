@@ -75,14 +75,16 @@ def call_resp(rid, result=None, error=None) -> str:
 
 
 def pending_call(rid) -> Proxy:
+    """Track a tools/call the way the proxy really does (A2: the sets hold _id_key keys)."""
     p = mk()
-    p._pending_calls.add(rid)
+    p._note_tool_call(j({"jsonrpc": "2.0", "id": rid, "method": "tools/call", "params": {"name": "t"}}))
     return p
 
 
 def pending_list(rid) -> Proxy:
+    """Track a tools/list the way the proxy really does (A2: the sets hold _id_key keys)."""
     p = mk()
-    p._pending_listings.add(rid)
+    p._note_tool_call(j({"jsonrpc": "2.0", "id": rid, "method": "tools/list"}))
     return p
 
 

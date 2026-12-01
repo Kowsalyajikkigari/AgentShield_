@@ -94,6 +94,17 @@ The benchmark numbers quoted are reproducible via `python benchmarks/run_bench.p
   object, real child, injected failure). Known gap, still open: the frame that
   trips the pump is processed before it is recorded, so it is missing from the
   trace
+- proxy: id correlation never uses the raw JSON-RPC id (review A2) — `_id_key()`
+  derives a hashable key (str → str; numbers keep `1 == 1.0`; bool excluded;
+  list/dict/anything else → canonical JSON text) for every `_pending_calls` /
+  `_pending_listings` lookup. Before, a server reply with `"id": []` raised
+  `TypeError: unhashable type` inside `_process_response` (killing the pump), a
+  request with a list id did the same in `_note_tool_call`, and `"id": true` was
+  matched to pending call `1` (`True == 1`) and consumed it. Now a non-conformant
+  id is simply "not pending": forwarded + traced, and a call carrying one is
+  still tracked and scanned. Tests: `tests/test_proxy_malformed_e2e.py`
+  (in-process ×3; e2e: bad-id frame then the valid response — the response
+  reaches the agent); repro helpers now track through the real `_note_tool_call`
 - detection: `exfil-verb-to-url` false positive — the rule fired on the verb
   ALONE, so ordinary tool text ("Copy this link to invite your team: https://…",
   "Upload your CSV to https://…", "Export … https://…") was BLOCKed at high

@@ -67,7 +67,9 @@ Deep dives when needed: `docs/ARCHITECTURE.md` (how it works), `docs/THREAT_MODE
   Three pumps: C2S (agent→child; can emit synthetic policy BLOCKs), S2C (child→agent;
   scan + enforce), stderr (child→our stderr). **Our stdout carries protocol ONLY.**
 - **ID correlation is ours:** `_pending_calls` / `_pending_listings` track in-flight ids so
-  the matching response is scanned. Ids may be int **or string**. Notifications have no id.
+  the matching response is scanned. Ids may be int **or string** — and are attacker-chosen,
+  so the sets hold `_id_key(rid)` keys, never raw ids (a list/dict/bool id must neither crash
+  the lookup nor alias another call; review A2). Notifications have no id.
 - **`scan(text) -> Verdict`** is pure and total (never raises). Three passes over the same
   rule table: visible → hidden (Unicode tag chars U+E0000 decoded, hits `smuggled:*`) →
   encoded (base64 ≥24 / hex ≥48 decoded, hits `decoded:*`). Then secret findings
@@ -156,7 +158,8 @@ A1–A5 hang/DoS (S2C pump has no `finally: _shutdown()`; an unhashable `id`/`na
 pump; `tool in _quarantined_tools` unguarded; unbounded lines/pending sets; recorder opens
 `"w"`) · B1–B2 scanner coverage gaps (only `content[].text` and tool `description` are
 scanned) · C1–C3 frame types forwarded unscanned (batches, unparseable lines, server-initiated
-requests/notifications). **A1 FIXED 2026-12-01** (`finally: _shutdown()` in `_pump_s2c`; 14 remain).
+requests/notifications). **A1 + A2 FIXED 2026-12-01** (`finally: _shutdown()` in `_pump_s2c`;
+`_id_key()` for every id lookup; 12 of the 15 repro checks remain).
 Repro note: the A1 line counts lines received, so it only flips when A2 lands. New gap seen
 while fixing A1 (queue as **A1b**): the S2C pump records a frame only AFTER processing it, so
 the frame that trips the pump is missing from the trace. All 15 reproduced on the real repo
