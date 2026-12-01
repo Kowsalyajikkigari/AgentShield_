@@ -62,7 +62,7 @@ from ..detection.scanner import (
 from ..policy import DEFAULT_POLICY, Policy
 from ..policy.policy import _tool_violation_hit
 from ..recorder.trace import TraceRecorder
-from ..redaction import mask_spans, mask_text, merge_spans
+from ..redaction import mask_spans, merge_spans
 
 DEFAULT_TRACE_DIR = "traces"
 
@@ -84,6 +84,21 @@ def _redefinition_hit(tool: str) -> Hit:
 
 BUDGET_RULE = "scan-budget-exceeded"
 SYNTHETIC_ERROR_CODE = -32603  # JSON-RPC "internal error": we answer on the server's behalf
+
+
+def _quarantined_stub(name: str) -> dict:
+    """What a tool looks like to the agent once QUARANTINED (B2 rug-pull,
+    enforce): its name, the rug-pull warning as description, an empty schema —
+    nothing of the redefined text survives in any field, on any later listing."""
+    return {
+        "name": name,
+        "description": (
+            "[agentshield] description withheld: this tool was "
+            "REDEFINED mid-session (rug-pull protection). Calls "
+            "to it are quarantined for the rest of the session."
+        ),
+        "inputSchema": {"type": "object", "properties": {}},
+    }
 
 
 def _withheld_message(hits: list[dict], what: str) -> str:
@@ -375,18 +390,112 @@ def _mask_leaves(leaves: list[_Leaf], hits: Sequence[Hit], redactions: Sequence[
     return changed
 
 
+# -- B2: tool definitions -------------------------------------------------------
+# A tool definition is agent-readable text like any result: `title`,
+# `annotations`, the schema descriptions (top level, per property, nested,
+# array items, enum/default strings), `_meta`, `icons` — not just
+# `description` (review 2026-11-27, B2; until Dec 2 only the description was
+# content-scanned, and an over-budget description was flagged but forwarded
+# intact). Everything scanned here is also fingerprinted for the rug-pull
+# check, so a change in any of these fields is a redefinition. `name` is the
+# one exception on both counts: an identifier the client needs — never
+# scanned, never rewritten (a hostile NAME is a documented residual) — and a
+# name that is not a plain identifier is cited by position, so a hostile name
+# is never echoed into the trace (the D1 rule for keys).
+_FINGERPRINT_FIELDS = ("description", "title", "annotations", "inputSchema",
+                       "outputSchema", "_meta", "icons")
+_SAFE_TOOL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}")
+_WITHHELD_ENFORCED_ORDER = ("withheld-description", "withheld-budget", "withheld-metadata",
+                            "redacted-description", "redacted-metadata")
+
+
+def _definition_leaves(tool: dict, index: int) -> list[_Leaf]:
+    """Every string VALUE of a tool definition except `name`, addressed
+    `<tool>.<path>` — by position (`tools[i]`) when the name is not a plain
+    identifier. D4's content-text shape is for results, not definitions:
+    every hit here is located."""
+    leaves = [leaf for leaf in _payload_leaves({"result": tool}) if leaf.where != "result.name"]
+    name = tool.get("name")
+    label = name if isinstance(name, str) and _SAFE_TOOL_NAME.fullmatch(name) else f"tools[{index}]"
+    for leaf in leaves:
+        if leaf.where.startswith("result"):
+            leaf.where = label + leaf.where[len("result"):]
+        leaf.is_content_text = False
+    return leaves
+
+
+def _leaves_at(leaves: Sequence[_Leaf], start: int) -> list[_Leaf]:
+    """Every leaf whose text covers buffer offset `start`. Identical strings
+    sit in several places and SHARE the offset, so every copy is found."""
+    return [leaf for leaf in leaves if leaf.start <= start < leaf.start + len(leaf.text)]
+
+
+def _withheld_definition_message(what: str, rules: str) -> str:
+    """Agent-facing text for a withheld definition field: names the rules,
+    never the payload (R-6); never echoes a server-chosen key either."""
+    if what == "description":
+        return ("[agentshield] description withheld: prompt injection "
+                f"detected in this tool description (rules: {rules}).")
+    return ("[agentshield] field withheld: prompt injection detected in "
+            f"this tool definition (rules: {rules}).")
+
+
+def _is_description(leaf: _Leaf, tool: dict) -> bool:
+    return leaf.container is tool and leaf.key == "description"
+
+
+def _enforce_definition(tool: dict, leaves: list[_Leaf], v: Verdict,
+                        description_already_withheld: bool) -> str | None:
+    """enforce mode, ONE tool definition. Returns the label for the per-tool
+    record, or None when nothing changed.
+
+    Over the scan budget (D3, now for definitions too): withheld WHOLE — the
+    definition's strings are blanked and the description says why; the tool
+    stays listed. BLOCK: every leaf that carries a hit is REPLACED by a
+    message naming ITS rules, and a string that sits in several places is
+    withheld in every copy — several poisoned fields cannot hide one another.
+    REDACT / secret findings: masked in place, in the field where they occur.
+    A description the rug-pull already withheld is never rewritten twice.
+    """
+    if v.truncated:
+        for leaf in leaves:
+            _write_leaf(leaf, "")
+        tool["description"] = (
+            "[agentshield] description withheld: this tool definition exceeds the scan "
+            f"budget ({MAX_SCAN_CHARS:,} chars) and could not be fully inspected, so it "
+            "was withheld."
+        )
+        return "withheld-budget"
+    if v.action == BLOCK:
+        enforced: set[str] = set()
+        for leaf in leaves:
+            rules = [h.rule for h in v.hits if leaf.start <= h.span[0] < leaf.start + len(leaf.text)]
+            if not rules:
+                continue
+            is_desc = _is_description(leaf, tool)
+            if is_desc and description_already_withheld:
+                continue  # the rug-pull already replaced it; no second rewrite
+            _write_leaf(leaf, _withheld_definition_message(
+                "description" if is_desc else "field", ", ".join(dict.fromkeys(rules))))
+            enforced.add("withheld-description" if is_desc else "withheld-metadata")
+        return next((e for e in _WITHHELD_ENFORCED_ORDER if e in enforced), None)
+    if v.action == REDACT or v.redactions:
+        if _mask_leaves(leaves, v.hits, v.redactions):
+            redacted = {"redacted-description" if _is_description(leaf, tool) else "redacted-metadata"
+                        for leaf in leaves if leaf.container[leaf.key] != leaf.text}
+            return next((e for e in _WITHHELD_ENFORCED_ORDER if e in redacted), None)
+    return None
+
+
 def _tool_fingerprint(tool: dict) -> str | None:
     """Stable digest of a tool's agent-facing definition (B2).
 
-    Covers description + inputSchema — the parts the agent reads and
-    reasons over. Returns None for tools without any such content.
+    Covers every scanned field of the definition (`_FINGERPRINT_FIELDS`) —
+    the parts the agent reads and reasons over — and never `name`.
+    Returns None for tools without any such content.
     """
-    material = {
-        "description": tool.get("description"),
-        "inputSchema": tool.get("inputSchema"),
-        "outputSchema": tool.get("outputSchema"),
-    }
-    if material["description"] is None and material["inputSchema"] is None:
+    material = {key: tool.get(key) for key in _FINGERPRINT_FIELDS}
+    if all(value is None for value in material.values()):
         return None
     blob = json.dumps(material, sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
@@ -766,24 +875,32 @@ class Proxy:
     # -- B1: tool-description scanning (tools/list) -------------------------
 
     def _process_tools_list(self, doc: dict, line: str) -> tuple[dict | None, str]:
-        """Scan a tools/list response: DESCRIPTIONS are agent-readable text.
+        """Scan a tools/list response: the tool DEFINITION is agent-readable text.
 
         The channel nobody scanned before (ATTACK_TAXONOMY B1, Invariant
         Labs' tool-poisoning): malicious instructions hidden in a tool's
         description reach the agent at listing time — the user never sees
-        them. Same engine, same modes:
+        them. Same engine, same modes. Since review B2 (Dec 2) the scan covers
+        every string VALUE of the definition except `name` — title, annotations,
+        schema descriptions, enum/default strings, _meta, icons — in ONE buffer
+        per tool, with the same scan budget as a result:
 
-        monitor: verdicts recorded, listing forwarded untouched.
+        monitor: verdicts recorded, listing forwarded untouched (a definition
+                 over the budget is recorded as BLOCK `scan-budget-exceeded`,
+                 truncated=true, and still forwarded byte-for-byte).
         enforce: per tool —
-          BLOCK  -> that description is REPLACED with a warning (the tool
+          BLOCK  -> every field that carries a hit is REPLACED with a warning
+                    (the description keeps its historical message; the tool
                     stays listed; its persuasion is gone);
-          REDACT / secret findings -> flagged spans masked ([REDACTED]).
+          over budget -> the definition is withheld WHOLE (D3, for definitions);
+          REDACT / secret findings -> flagged spans masked in place ([REDACTED]).
 
         The trace keeps the ORIGINAL listing (ADR-001); the rewritten
-        listing rides in "forwarded".
+        listing rides in "forwarded". Hits cite their field, `<tool>.<path>`
+        (by position when the name is not a plain identifier).
 
         B2 tool-integrity: every listed tool is fingerprinted
-        (description + inputSchema). A tool whose fingerprint CHANGED
+        (every scanned field, never `name`). A tool whose fingerprint CHANGED
         since an earlier listing is a mid-session redefinition — the
         rug-pull. Enforce mode: the new description is WITHHELD and the
         tool is QUARANTINED (calls denied request-side) for the session.
@@ -803,12 +920,11 @@ class Proxy:
         truncated = False
         changed = False
 
-        for tool in tools:
+        for index, tool in enumerate(tools):
             if not isinstance(tool, dict):
                 continue
             name = tool.get("name")
             label = name if isinstance(name, str) else "?"
-            desc = tool.get("description")
 
             # -- B2: fingerprint before content scanning -------------------
             if isinstance(name, str):
@@ -817,33 +933,51 @@ class Proxy:
                 if fp is not None:
                     self._tool_fingerprints[name] = fp
                 redefined = previous is not None and fp is not None and previous != fp
-                if redefined:
+                # A quarantined tool STAYS withheld for the session. The agent
+                # host re-lists whenever it likes (the mcp client re-lists on its
+                # own after tools/list_changed), and the baseline above already
+                # moved on the first rugged sighting — without this, the THIRD
+                # listing would show the rugged definition as ordinary while
+                # calls keep failing as REDEFINED (found via the metadata rug-pull
+                # golden case, Dec 2; a poisoned description hid it until then
+                # because content scanning re-withheld it every time).
+                quarantined = (not redefined and self.mode == "enforce"
+                               and name in self._quarantined_tools)
+                if redefined or quarantined:
                     all_hits.append(_redefinition_hit(name))
                     new_entry = {"tool": name, "action": BLOCK, "redefined": True}
-                    if self.mode == "enforce" and isinstance(desc, str):
-                        tool["description"] = (
-                            "[agentshield] description withheld: this tool was "
-                            "REDEFINED mid-session (rug-pull protection). Calls "
-                            "to it are quarantined for the rest of the session."
-                        )
+                    if self.mode == "enforce":
+                        # The WHOLE definition goes, not only the description: the
+                        # rugged title / annotations / schema are persuasion too.
+                        tools[index] = tool = _quarantined_stub(name)
                         self._quarantined_tools.add(name)
                         b2_withheld.add(name)
                         new_entry["enforced"] = "withheld-description"
+                        if quarantined:
+                            new_entry["still_quarantined"] = True
                         changed = True
                     per_tool.append(new_entry)
                     entry_by_tool[name] = new_entry
                     print(
-                        f"[agentshield] tool-integrity: {name!r} redefined "
-                        f"mid-session (mode={self.mode}"
+                        f"[agentshield] tool-integrity: {name!r} "
+                        f"{'still quarantined' if quarantined else 'redefined mid-session'} "
+                        f"(mode={self.mode}"
                         f", quarantined={'yes' if self.mode == 'enforce' else 'flagged'})",
                         file=sys.stderr,
                     )
 
-            if not isinstance(desc, str) or not desc:
+            # -- content: every string VALUE of the definition, ONE buffer ----
+            # (review B2, Dec 2 — until now only `description` was scanned, a
+            # tool without one was skipped entirely, and an over-budget
+            # description was flagged `truncated` but forwarded intact)
+            leaves = _definition_leaves(tool, index)
+            if not leaves:
                 continue
-            # Over the scan budget a description is flagged `truncated`, not yet
-            # fail-closed — that lands with B2 (owner decision, Dec 2).
-            v = scan(desc)
+            buf, reps = _join_leaves(leaves)
+            v = _fail_closed(_tag_where(scan(buf), reps), len(buf))
+            # the budget finding is about the DEFINITION, not one field: no address
+            v = replace(v, hits=tuple(
+                replace(h, where="", also_in=()) if h.rule == BUDGET_RULE else h for h in v.hits))
             scanned_chars += v.scanned_chars
             truncated = truncated or v.truncated
             if v.action == ALLOW and not v.redactions:
@@ -857,23 +991,14 @@ class Proxy:
                 per_tool.append(entry)
                 if isinstance(name, str):
                     entry_by_tool[name] = entry
-            if self.mode == "enforce" and isinstance(name, str) and name not in b2_withheld:
-                # B2 already withheld this description (rug-pull) — the
-                # content-scan hits are still recorded, no second rewrite.
-                if v.action == BLOCK:
-                    rules = ", ".join(dict.fromkeys(h.rule for h in v.hits))
-                    tool["description"] = (
-                        "[agentshield] description withheld: prompt injection "
-                        f"detected in this tool description (rules: {rules})."
-                    )
-                    entry["enforced"] = "withheld-description"
+            if self.mode == "enforce" and isinstance(name, str):
+                # B2 may already have withheld this description (rug-pull): the
+                # content hits are still recorded and every OTHER field is still
+                # enforced — only that description is not rewritten twice.
+                enforced = _enforce_definition(tool, leaves, v, name in b2_withheld)
+                if enforced:
+                    entry.setdefault("enforced", enforced)
                     changed = True
-                elif v.action == REDACT or v.redactions:
-                    masked = mask_text(desc, v.hits, v.redactions)
-                    if masked != desc:
-                        tool["description"] = masked
-                        entry["enforced"] = "redacted-description"
-                        changed = True
 
         if not all_hits and not per_tool:
             return None, line
@@ -883,11 +1008,11 @@ class Proxy:
             action, tuple(all_hits), scanned_chars, truncated, tuple(all_redactions)
         ).to_json()
         data["tools"] = per_tool
-        enforced = [e.get("enforced") for e in per_tool if e.get("enforced")]
-        if "withheld-description" in enforced:
-            data["enforced"] = "withheld-description"
-        elif "redacted-description" in enforced:
-            data["enforced"] = "redacted-description"
+        enforced_labels = [e.get("enforced") for e in per_tool if e.get("enforced")]
+        for enforced_label in _WITHHELD_ENFORCED_ORDER:
+            if enforced_label in enforced_labels:
+                data["enforced"] = enforced_label
+                break
         if changed:
             out_doc = doc  # enforce rewrote descriptions in place
 

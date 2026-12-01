@@ -67,19 +67,20 @@ except where the Proof column says otherwise.
 | A3c homoglyph evasion | `homoglyph-mix` rule → masked | E5, M5 |
 | A3d ANSI escapes | `ansi-escape` rule | unit |
 | A4 encoded payloads (b64/hex) | decoders pass → decoded text rescanned | E6, M6 |
-| B1 description poisoning | tools/list scanned with same engine; enforce withholds description | E7 |
-| B2 rug-pull redefinition | per-tool sha256 fingerprints; withhold + quarantine | E9 |
+| B1 description poisoning (+ review B2: every field of a definition) | tools/list scanned with the same engine — every string of a tool definition except `name`, one buffer + 100 k budget per definition; enforce withholds hit-bearing fields, masks secrets in place, withholds an uninspectable definition whole | E7, E8, E13, E14 |
+| B2 rug-pull redefinition | per-tool sha256 fingerprints over every scanned field (title/annotations included); a redefinition is replaced by the quarantine stub on EVERY later listing + calls quarantined | E9, E15 |
 | D4 malformed frames | never-crash, recorded as `malformed` | unit |
 | F1 excessive agency | policy.yaml tool allow/deny + arg rules, request-side BLOCK | e2e |
 | G1 secrets in transit | redaction patterns → `[REDACTED]`, secrets never decide action | E2, M2 |
 
-Measured posture (Dec 2, after the B1 evidence and the A3b fix; 27 golden cases, every case judged
-on the agent-visible response AND the proxy's trace): **12/12 enforce attacks caught, 7/7
-flagged-and-forwarded in monitor with the verdict on record, 0/8 false positives, 8/8 clean
-probes fully scanned** — against *our deliberately malicious lab suite*, not the universe of
-attacks; the same script on the pre-B1 tree with the same scanner reads 9/12 · 6/7 · 0/8. The
-day's earlier numbers — 9/9 · 6/6 · 0/7 (Dec 1, 22 cases, `content[0].text`-only criteria) and
-11/12 (E4 open: a per-character mask left the zero-width instruction readable) — are kept as
+Measured posture (Dec 2, after the B1 evidence and the A3b and B2 fixes; 32 golden cases, every
+case judged on the agent-visible response AND the proxy's trace): **15/15 enforce attacks
+caught, 8/8 flagged-and-forwarded in monitor with the verdict on record, 0/9 false positives,
+9/9 clean probes fully scanned** — against *our deliberately malicious lab suite*, not the
+universe of attacks; the same labs and script on the pre-B2 tree read 12/15 · 7/8 · 0/9. The
+day's earlier numbers — 9/9 · 6/6 · 0/7 (Dec 1, 22 cases, `content[0].text`-only criteria),
+11/12 (E4 open: a per-character mask left the zero-width instruction readable) and 12/12
+(before B2: title, annotations and schema text were never scanned) — are kept as
 history, not as the current number. The claim stays "blocked X of Y".
 
 ## 6. STRIDE over our boundary (interview view)
@@ -116,7 +117,7 @@ history, not as the current number. The claim stays "blocked X of Y".
 | R-4 | **G2 trace files store raw secrets verbatim** | collapsed snippets in verdicts; traces are local; documented; **opt-in `--mask-secrets` shipped (M8)** — masks AWS/GitHub/JWT/Bearer incl. truncated fragments at rest, session marked `mask_secrets: true`; default stays verbatim (ADR-001) | done — default behavior is a documented operator choice |
 | R-5 | **Quarantine is name-based** — attacker renames the tool instead of redefining | renamed tool = new name → policy allow/deny applies; allowlists are the real control | documented |
 | R-6 | Enforce-mode BLOCK message is visible to the agent | by design (prevention, not notification) — message names rules, carries no payload | accepted |
-| R-7 | **Strings the scanner never sees**: text past the 100 k-char cap of ONE result (frame flagged `truncated`); `image`/`audio` part `data` (schema base64 bytes the agent renders, never reads — A5 class); JSON object KEYS (owner decision D1, Dec 2: a model reads values, a key is normally a short identifier — a payload that is ONLY a key passes) | since Dec 2 (D3) a truncated tools/call result or error frame is never an ALLOW: monitor records `scan-budget-exceeded`, enforce withholds the whole frame (fail closed), so the cap can no longer hide a payload in enforce mode; a truncated tool DESCRIPTION is still flag-only (B2); keys and binary `data` remain a documented gap | cap: done for results (fail closed) · description cap: B2 · keys / binary `data`: accepted for v0.1, revisit with the A-group follow-up |
+| R-7 | **Strings the scanner never sees**: text past the 100 k-char cap of ONE result or tool definition (frame flagged `truncated`); `image`/`audio` part `data` (schema base64 bytes the agent renders, never reads — A5 class); JSON object KEYS (owner decision D1, Dec 2: a model reads values, a key is normally a short identifier — a payload that is ONLY a key passes) | since Dec 2 (D3) a truncated tools/call result or error frame is never an ALLOW: monitor records `scan-budget-exceeded`, enforce withholds the whole frame (fail closed), so the cap can no longer hide a payload in enforce mode; since B2 (Dec 2) a truncated tool DEFINITION is never an ALLOW either: monitor records `scan-budget-exceeded` + `truncated`, enforce withholds the definition whole; keys, binary `data` and the tool NAME (never scanned, never rewritten — an identifier the client needs) remain a documented gap | cap: done for results and definitions (fail closed) · keys / binary `data` / tool name: accepted for v0.1, revisit with the A-group follow-up |
 
 ## 9. Fail-mode policy
 

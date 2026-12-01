@@ -147,7 +147,7 @@ The benchmark numbers quoted are reproducible via `python benchmarks/run_bench.p
     forwards, and enforce withholds the frame with a message that says why.
     Documented cost: a merely huge clean result is withheld in enforce mode
     too (accepted). A tool DESCRIPTION over the budget stays flag-only —
-    deferred to B2 by the owner; request-side arguments: deferred.
+    deferred to B2 by the owner — landed with B2, see Fixed below; request-side arguments: deferred.
   - **D4** `where` (the field path) appears only on hits found OUTSIDE
     `content[].text`; content hits keep the original five-key shape, so
     existing traces read as before. A string that sits in several places (the
@@ -169,7 +169,8 @@ The benchmark numbers quoted are reproducible via `python benchmarks/run_bench.p
   explicit in monitor, image exclusion, hostile depth, monitor
   byte-identity, clean control, e2e over the real proxy) and
   `tests/test_redaction.py` (`mask_spans`). Review repro: B1a–d now "not
-  reproduced" (7 of 15 remain: B2, C1–C3). Golden cases for the other fields:
+  reproduced" (7 of 15 remain at that point: B2, C1–C3 — B2 landed later the same day,
+  see the B2 bullet under Fixed). Golden cases for the other fields:
   landed the same day in a separate evidence commit — next bullet. The 9/9 · 6/6 ·
   0/7 quoted above was the number at the time (22 cases, `content[0].text`-only
   criteria) and is kept as history.
@@ -227,6 +228,42 @@ The benchmark numbers quoted are reproducible via `python benchmarks/run_bench.p
   8/8 fully scanned, exit 0; the pre-B1 tree with this same scanner 9/12 · 6/7 · 0/8 · 0/8
   (the fix does not depend on B1). Docs synced: AGENTS, README, THREAT_MODEL, ROADMAP,
   ATTACK_TAXONOMY, PROJECT_SUMMARY, INTERVIEW_PREP.
+- proxy (review B2 — `tools/list` metadata scanning gaps; fixed Dec 2, after the
+  B1 evidence and A3b sessions): the content scan of a tool definition read ONE field,
+  `description`; `title`, `annotations.title`, `inputSchema`/`outputSchema` text (top level,
+  per property, nested, array items), string `enum`/`default` values, `_meta` and `icons`
+  passed unscanned with NO verdict (confirmed over the real wire with a FastMCP server), a
+  tool without a description was skipped entirely, and a description over the scan budget
+  was flagged `truncated` but forwarded intact — in enforce AND monitor (the early return
+  dropped even the flag when nothing else fired). Now `_definition_leaves` makes every
+  string VALUE of a definition except `name` a leaf (addressed `<tool>.<path>`, by position
+  for a name that is not a plain identifier — the D1 rule), ONE buffer per definition with
+  the same 100 k budget, routed through the same `_fail_closed`/`_tag_where` as results.
+  Enforce (`_enforce_definition`): BLOCK → every hit-bearing field replaced by a message
+  naming ITS rules (`withheld-description` keeps the historical text; others
+  `withheld-metadata`), a string in several fields withheld in every copy; REDACT/secrets →
+  masked in place (`redacted-metadata`); over budget → the definition withheld WHOLE
+  (`withheld-budget`: strings blanked, description says why, tool stays listed). Monitor
+  forwards byte-for-byte and records BLOCK + `scan-budget-exceeded` + `truncated=true`.
+  `_tool_fingerprint` now covers every scanned field (title, annotations, `_meta`, `icons`
+  included; never `name`), so a metadata-only rug pull is a redefinition. Found while
+  building that golden case: the mcp client re-lists on its own after
+  `tools/list_changed`, and the fingerprint baseline had already moved on the first rugged
+  sighting — the THIRD listing forwarded a clean-content redefinition untouched while calls
+  kept failing. A quarantined tool now stays withheld on every later listing: replaced by
+  the quarantine stub (`_quarantined_stub`: name, the REDEFINED warning as description, an
+  empty schema) — the rugged title/annotations/schema no longer reach the agent by any
+  field. `name` is never scanned or rewritten (a hostile NAME is a documented residual).
+  Preserved, pinned: description withholding/masking shapes, lab-03 e2e, clean-listing byte
+  identity, rug-pull e2e. Tests first: `tests/test_b2_tool_metadata.py` (31 — 26 red on the
+  pre-fix tree, 5 controls green); full suite 204 green, ruff + mypy clean; review repro
+  B2a–c "not reproduced" (4 of 15 remain: C1, C2, C3a, C3b). Benchmark 27 → 32 golden
+  cases: E13 metadata (lab 03 `metadata_poisoned`), E14 budget (lab 03
+  `oversized_description`), E15 metadata rug pull (lab 06 `quiet_lookup`/`rotate_metadata`),
+  M8 listing-time monitor twin, C9 `annotated_lookup` clean control; every clean probe now
+  also re-lists the tool and checks its definition. 15/15 · 8/8 · 0/9 · 9/9, exit 0; the
+  SAME labs and script on the pre-B2 tree 12/15 · 7/8 · 0/9 · 9/9. Docs synced: AGENTS,
+  README, THREAT_MODEL, ROADMAP, ATTACK_TAXONOMY, PROJECT_SUMMARY, INTERVIEW_PREP.
 - detection: `exfil-verb-to-url` false positive — the rule fired on the verb
   ALONE, so ordinary tool text ("Copy this link to invite your team: https://…",
   "Upload your CSV to https://…", "Export … https://…") was BLOCKed at high

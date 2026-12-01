@@ -117,8 +117,10 @@ never hides a location from the record. Enforce masks
 a span inside its leaf; `structuredContent` is scanned and masked like everything else
 — never dropped (D2). A payload over the 100 k-char budget is never allowed through
 (D3): it earns a HIGH `scan-budget-exceeded` finding, so monitor records BLOCK and
-forwards, enforce withholds the frame (a tool DESCRIPTION over the budget is still
-flag-only, `truncated` — deferred to B2). An error frame follows the same model and keeps
+forwards, enforce withholds the frame. Since B2 (Dec 2) a tool DEFINITION over the budget
+follows the same rule: monitor records `scan-budget-exceeded` + `truncated`, enforce
+withholds the definition whole (strings blanked, description says why, tool stays listed).
+An error frame follows the same model and keeps
 its shape (D5): BLOCK → a synthetic JSON-RPC error (code −32603, same id, payload
 withheld); REDACT → masked in place, `code` and safe `data` kept. One exclusion, by
 part *type* and never by field name: `image`/`audio` parts' `data` is base64 bytes the
@@ -160,10 +162,12 @@ payload re-delivery).
 | Any frame | forward untouched, trace only | forward untouched, verdicts traced | teeth (below) |
 | tools/call response BLOCK | — | verdict recorded | synthetic tool error; payload withheld. An `error` frame → synthetic JSON-RPC error (code −32603, same id) — the shape is kept |
 | REDACT / secret findings | — | reported only | spans → `[REDACTED]` in the field where they occur (text, structuredContent, resource, link, error) |
-| payload over the 100 k scan budget | — | BLOCK recorded under `scan-budget-exceeded`, forwarded | withheld like any BLOCK; the message says it is the budget, not an injection (tool descriptions: flag-only until B2) |
+| payload over the 100 k scan budget | — | BLOCK recorded under `scan-budget-exceeded`, forwarded | withheld like any BLOCK; the message says it is the budget, not an injection (tool DEFINITIONS follow the same rule since B2: withheld whole) |
 | tools/call request policy violation | — | verdict recorded, forwarded | request dropped; synthetic error |
 | tools/list poisoned description (B1) | — | verdict + per-tool detail | description replaced by warning; tool stays listed |
-| tools/list redefined tool (B2) | — | redefinition flagged | description withheld + tool QUARANTINED (calls denied rest of session) |
+| tools/list payload in title / annotations / schema text, `_meta`, `icons` (review B2) | — | verdict + per-tool detail, hits cite `<tool>.<path>` | hit-bearing field replaced by warning (`withheld-metadata`), honest description untouched; secrets masked in place (`redacted-metadata`) |
+| tools/list definition over the scan budget (review B2) | — | BLOCK recorded under `scan-budget-exceeded`, `truncated`, forwarded | definition withheld whole (`withheld-budget`); tool stays listed |
+| tools/list redefined tool (B2) | — | redefinition flagged | definition replaced by the quarantine stub on EVERY later listing + tool QUARANTINED (calls denied rest of session) |
 | `tools/list_changed` notification | — | flagged in trace | same (next listing fingerprint-compared) |
 
 Monitor's promise is absolute: **traffic bytes are never modified** in either
@@ -175,14 +179,21 @@ tool error (`isError: true`) naming the rules; the agent never sees the payload.
 ## 7. B2 tool-integrity fingerprints
 
 Every `tools/list` response is fingerprinted per tool:
-`sha256( canonical-json{description, inputSchema, outputSchema} )`. A fingerprint
-**change** mid-session is the rug-pull: the user approved the original tool, not
-this one → high-severity `tool-redefinition` hit → (enforce) description withheld
-+ name added to `_quarantined_tools` → later calls to it are blocked request-side
+`sha256( canonical-json{description, title, annotations, inputSchema, outputSchema, _meta,
+icons} )` — every scanned field of the definition, never `name` (review B2, Dec 2). A
+fingerprint **change** mid-session is the rug-pull: the user approved the original tool,
+not this one → high-severity `tool-redefinition` hit → (enforce) the definition is
+replaced by the QUARANTINE STUB (name, the REDEFINED warning as description, an empty
+schema) + name added to `_quarantined_tools` → later calls to it are blocked request-side
   (membership is tested only for string names — a non-string `name` is never
   "the quarantined tool" and never reaches the set lookup; review A3).
-Fingerprint comparison is unconditional after a `tools/list_changed`
-notification, so a redefinition cannot hide behind an unseen event.
+The stub is applied on EVERY later listing of a quarantined tool, not only the first
+one after the change: the mcp client re-lists on its own after `tools/list_changed`, and
+the fingerprint baseline has already moved by then (found via the metadata rug-pull
+golden case, Dec 2). The content scan of a definition covers the same fields (one buffer
+per definition, same engine and budget as a result); `name` is never scanned or rewritten.
+Fingerprint comparison is unconditional after a `tools/list_changed` notification, so a
+redefinition cannot hide behind an unseen event.
 
 ## 8. Trace format (recorder/trace.py)
 
@@ -226,8 +237,8 @@ relaxed by explicit choice. Wire traffic is never affected.
 - Detector: `scan()` is total — it cannot raise on input; a 100 k-char adversarial
   result is truncated and flagged, not a crash. Since Dec 2 (D3) a truncated tools/call
   response or error frame is never an ALLOW: monitor records `scan-budget-exceeded`,
-  enforce withholds the whole frame (fail closed). A tool DESCRIPTION over the budget is
-  still flag-only — that lands with B2.
+  enforce withholds the whole frame (fail closed). Since B2 (Dec 2) a tool DEFINITION over
+  the budget follows the same rule — withheld whole, the tool stays listed.
 
 ## 10. Known limits (honest scoreboard)
 

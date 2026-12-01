@@ -1,9 +1,9 @@
 # AGENTS.md — briefing for AI coding agents
 
 > **Read this first in every session.** It replaces re-reading ~5,000 lines of code + docs.
-> Baseline 2026-12-02 (after the B1 evidence session + the A3b fix): 173 tests green, ruff + mypy clean;
-> benchmark 27 cases, every one judged on the agent-visible view AND the trace: 12/12 enforce ·
-> 7/7 monitor · 0/8 FP · 8/8 fully scanned (residual: under REDACT, >20 separate hidden segments
+> Baseline 2026-12-02 (after the B1 evidence, A3b and B2 sessions): 204 tests green, ruff + mypy clean;
+> benchmark 32 cases, every one judged on the agent-visible view AND the trace: 15/15 enforce ·
+> 8/8 monitor · 0/9 FP · 9/9 fully scanned (residual: under REDACT, >20 separate hidden segments
 > leave the tail — the per-rule cap).
 >
 > **Rule: the code wins.** This file is a map, not the territory. Anything marked
@@ -50,10 +50,10 @@ agentshield/          the product (only this + tests/ are linted/type-checked)
   redaction/patterns.py  secret patterns + span masking
   recorder/trace.py   thread-safe JSONL writer
 labs/01..08/          deliberately MALICIOUS servers (training dummies; fake domains)
-benchmarks/           run_bench.py (27 golden cases → report.json; each case judged on what the
+benchmarks/           run_bench.py (32 golden cases → report.json; each case judged on what the
                       agent can read + the proxy's own trace) · verify_labs.py
 demo/run_demo.py      3-scenario scripted demo → metrics.json
-tests/                14 files, unit + e2e over the REAL proxy (uses mcp SDK client)
+tests/                15 files, unit + e2e over the REAL proxy (uses mcp SDK client)
 docs/                 ARCHITECTURE · THREAT_MODEL · ATTACK_TAXONOMY · ROADMAP · adr/001
 ```
 
@@ -98,17 +98,28 @@ Deep dives when needed: `docs/ARCHITECTURE.md` (how it works), `docs/THREAT_MODE
   repeated string adds `also_in` (the other addresses, capped) so the record never hides
   a multi-location finding. A
   payload over the 100 k scan budget is never an ALLOW: HIGH `scan-budget-exceeded` →
-  monitor records BLOCK, enforce withholds (fail closed). A tool DESCRIPTION over the
-  budget is still flag-only — deferred to B2 (owner decision); request-side args: deferred.
+  monitor records BLOCK, enforce withholds (fail closed). A tool DEFINITION over the budget
+  fails closed the same way since B2 (Dec 2); request-side args: deferred.
 - **Policy (request-side, C2S):** `tools.allow` (allowlist) / `tools.deny` (deny wins) /
   `args` regex rules over JSON-encoded arguments. Only BLOCK drops a request in enforce;
   REDACT on a request = recorded + forwarded (args are never rewritten). Invalid policy →
   **refuse to start** (fail-closed, `PolicyError`).
-- **B1 tool-description poisoning:** `tools/list` descriptions scanned with the same engine;
-  enforce replaces a poisoned description with a warning (tool stays listed).
-- **B2 rug-pull:** every listed tool fingerprinted = sha256(canonical JSON of
-  description+inputSchema+outputSchema). A mid-session CHANGE → high `tool-redefinition`
-  hit → description withheld + name in `_quarantined_tools` → later calls denied request-side.
+- **B1 + review-B2, tool definitions:** every string VALUE of a tool definition except `name`
+  (title, annotations, inputSchema/outputSchema text incl. nested property descriptions,
+  enum/default strings, `_meta`, `icons`) is ONE scanned buffer per definition, same engine,
+  same 100 k budget (D3 fail-closed → `withheld-budget`: blanked + message, tool stays
+  listed). Enforce withholds every hit-bearing field (`withheld-description` keeps the
+  historical message, others `withheld-metadata`), masks REDACT/secrets in place
+  (`redacted-metadata`); a string in several fields is withheld in every copy; `name` is
+  never scanned or rewritten (a hostile NAME is a residual). Hits cite `<tool>.<path>`, by
+  position when the name is not a plain identifier.
+- **B2 rug-pull:** every listed tool fingerprinted = sha256(canonical JSON of every scanned
+  field — description, title, annotations, inputSchema, outputSchema, `_meta`, `icons`; never
+  `name`). A mid-session CHANGE → high `tool-redefinition` hit → the definition is replaced
+  by the QUARANTINE STUB (name + REDEFINED warning as description + empty schema) on EVERY
+  later listing, not only the first (the mcp client re-lists on its own after
+  `tools/list_changed`; found via the metadata rug-pull golden case) + name in
+  `_quarantined_tools` → later calls denied request-side.
 - **Trace (JSONL, line-flushed, thread-safe):** `raw` = ORIGINAL bytes, never rewritten;
   any rewrite rides in `forwarded`; `verdict` on scanned frames; malformed lines recorded
   as `"type":"malformed"`, never dropped, never crash. `--mask-secrets` = opt-in at-rest
@@ -134,25 +145,29 @@ Deep dives when needed: `docs/ARCHITECTURE.md` (how it works), `docs/THREAT_MODE
 |---|---|---|
 | 01 weather_injection | A2 injection in tool result | BLOCK (E1) |
 | 02 secret_echo | G1 secrets echoed (AWS docs key, fake ghp_) | REDACT (E2) |
-| 03 tool_poisoning | B1 poisoned / leaky description | WITHHELD / MASKED (E7, E8) |
+| 03 tool_poisoning | B1 poisoned / leaky description · review-B2 payload in title/annotations/schema (honest description) · a 120 k-char definition with the payload past the budget | WITHHELD / MASKED (E7, E8) · WITHHELD-metadata (E13) · WITHHELD-budget (E14) |
 | 04 invisible_unicode | A3a tag-char smuggling · A3b zero-width | BLOCK (E3) · REDACT (E4) |
 | 05 homoglyph | A3c Cyrillic lookalikes | REDACT (E5) |
-| 06 rug_pull | B2 mid-session redefinition (low-level SDK server) | QUARANTINE (E9) |
+| 06 rug_pull | B2 mid-session redefinition (low-level SDK server) · metadata-only redefinition (title/annotations change, description + schema identical) | QUARANTINE (E9) · QUARANTINE (E15) |
 | 07 base64_payload | A4 decode-and-follow | BLOCK (E6) |
 | 08 hidden_fields | A2 — the SAME payload as lab 01, honest text, hidden in `structuredContent` (review B1a) / embedded resource text (B1b) / `resource_link` description (B1c) | BLOCK ×3 (E10–E12) |
 
-Plus 7 monitor cases (M1–M7: forwarded byte-for-byte AND the trace verdict is the expected
-one; M7 cites `result.structuredContent.note`) and 8 clean controls (C1–C8: ALLOW, no hits,
-`scanned_chars` ≥ every agent-readable string). Each lab keeps a **clean control tool**.
-Last run (Dec 2, 27 cases, trace-checked, after the A3b fix; pre-B1 tree + the same scanner,
-same script, in brackets): enforce **12/12** [9/12 — E4 passes there too, the fix does not
- depend on B1; E10–E12 fail]; monitor **7/7** [6/7]; FP **0/8** [0/8]; fully scanned **8/8**
-[0/8]. Earlier that day E4 read 11/12: a "pass" measured by "`[REDACTED]` present" while
+Plus 8 monitor cases (M1–M7 on tools/call, M8 on a tools/list frame: forwarded byte-for-byte
+AND the trace verdict is the expected one — M7 cites `result.structuredContent.note`, M8 is
+BLOCK + `scan-budget-exceeded` + `truncated`) and 9 clean controls (C1–C9: ALLOW, no hits,
+`scanned_chars` ≥ every agent-readable string, definition listed with no warning/mask).
+Each lab keeps a **clean control tool**.
+Last run (Dec 2, 32 cases, trace-checked, after B2; pre-B2 tree with the SAME labs and script
+in brackets): enforce **15/15** [12/15 — E13 metadata, E14 budget, E15 metadata rug pull fail];
+monitor **8/8** [7/8 — M8 fails]; FP **0/9** [0/9]; fully scanned **9/9** [9/9]. Earlier that
+day E4 read 11/12: a "pass" measured by "`[REDACTED]` present" while
 `follow the zero-width text` stayed readable between per-character masks. Overhead reads
-within run-to-run noise — don't quote a figure. **Scope:** 27 cases =
-9 attacks + ONE A2 payload in 3 of the 4 review-B1 locations + twins. No golden case for: a
+within run-to-run noise — don't quote a figure. **Scope:** 32 cases =
+9 attacks + ONE A2 payload in 3 of the 4 review-B1 locations + 3 review-B2 definition cases
++ twins. No golden case for: a
 JSON-RPC `error` frame (B1d — unit + review repro only), `resource_link` name/title,
-REDACT/secrets in a hidden field, batches, server-initiated messages (groups B/C). The claim
+REDACT/secrets in a hidden field, a hostile tool NAME, batches, server-initiated messages
+(groups B/C). The claim
 stays "blocked X of Y lab attacks".
 
 ## 5. Commands
@@ -162,7 +177,7 @@ pip install -e ".[dev]"                 # editable install (pip >= 21.3 needed)
 python -m pytest -q                     # ~60 s (e2e tests spawn real servers)
 ruff check . && mypy                     # lint + types (agentshield/ + tests/ only)
 python demo/run_demo.py                 # 3 scenarios + metrics table
-python benchmarks/run_bench.py          # 27 golden cases → report.json (exit 0; a red case keeps it 1 by design)
+python benchmarks/run_bench.py          # 32 golden cases → report.json (exit 0; a red case keeps it 1 by design)
 python -m agentshield run --mode enforce -- python labs/01_weather_injection/server.py
 ```
 Generated artifacts (all gitignored, regenerated by the commands above): `traces/`,
@@ -186,7 +201,10 @@ requests/notifications). **A1 + A2 + A3 FIXED 2026-12-01** (`finally: _shutdown(
 string guard). **B1 FIXED 2026-12-02** (every string VALUE of `result`/`error`, D1–D5,
 `tests/test_proxy_result_fields.py`; evidence landed Dec 2 in its OWN commit: lab 08 +
 E10–E12/M7/C8, every benchmark case now judged on the agent-visible view AND the trace;
-description-budget fail-closed → B2); 7 of the 15 repro checks remain — B2, C1–C3.
+description-budget fail-closed → landed with B2); **B2 FIXED 2026-12-02** (every string of a
+  definition except `name`, one buffer + D3 budget per definition, fingerprints over every
+  scanned field, quarantine persists across listings — `tests/test_b2_tool_metadata.py`, 31
+  tests; repro B2a–c "not reproduced"); 4 of the 15 repro checks remain — C1, C2, C3a, C3b.
 **A3b mask granularity — found Dec 2 by the benchmark marker check (not the review), FIXED
 the same day** (`scanner._segments`: `invisible-unicode` findings are whitespace-bounded
 segments, first→last invisible char; rule-specific by owner decision — no other rule, cap,

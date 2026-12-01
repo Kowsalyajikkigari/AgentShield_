@@ -23,11 +23,11 @@ Real incidents: Google Antigravity, Slack AI exfiltration attacks (2025). Real r
 | 1 | **Proxy** — sit between agent & MCP servers (stdio), intercept everything | ✅ `agentshield run --mode passthrough\|monitor\|enforce` |
 | 2 | **Inspect** — detect injection payloads in tool results before they reach the LLM | ✅ rules-v1 + invisible-text (stego/homoglyph/ANSI) + base64/hex decode pass |
 | 3 | **Control** — YAML policies: which tools/args are allowed per agent | ✅ `--policy policy.yaml`, request-side BLOCK |
-| 4 | **Redact** — strip API keys/secrets from tool outputs in transit | ✅ AWS/GitHub/JWT/Bearer patterns, results + descriptions |
+| 4 | **Redact** — strip API keys/secrets from tool outputs in transit | ✅ AWS/GitHub/JWT/Bearer patterns, results, descriptions and tool metadata |
 | 5 | **Record** — full trace of every call; audit any session | ✅ JSONL traces: original bytes + verdicts + forwarded rewrites |
-| 6 | **Benchmark** — attack suite of malicious MCP servers; measured defense rate | ✅ 8 labs, 27 golden cases (trace-checked): **12/12 caught, 0/8 FP** — see scope note for what that does and does not mean |
+| 6 | **Benchmark** — attack suite of malicious MCP servers; measured defense rate | ✅ 8 labs, 32 golden cases (trace-checked): **15/15 caught, 0/9 FP** — see scope note for what that does and does not mean |
 
-Also defended: **tool-description poisoning** (B1 — `tools/list` scanned with the same engine) and the **rug-pull** (B2 — mid-session tool redefinitions are fingerprinted, withheld, and quarantined).
+Also defended: **tool-description poisoning** (B1 + review B2 — every field of a tool definition except its name is scanned with the same engine; an uninspectable definition is withheld whole) and the **rug-pull** (B2 — fingerprints over every scanned field; a redefinition is replaced by a quarantine stub and its calls denied, on every later listing).
 
 ## How it works
 
@@ -66,7 +66,7 @@ python test_client.py      # no LLM / API key needed — raw MCP over stdio
 
 ```bash
 python demo/run_demo.py            # 3-scenario scripted demo + metrics
-python benchmarks/run_bench.py     # 27 golden cases, trace-checked: 12/12 caught, 0/8 FP
+python benchmarks/run_bench.py     # 32 golden cases, trace-checked: 15/15 caught, 0/9 FP
 ```
 
 You'll watch a "normal" weather tool deliver a hidden instruction to the agent side — the attack AgentShield exists to stop — and then watch it get blocked, masked, and recorded.
@@ -95,23 +95,26 @@ you're cautious (verdicts, no blocking), then flip to `enforce`.
 
 | Metric | Result |
 |---|---|
-| Lab attacks caught (enforce) | **12 / 12** (see scope note) |
-| Attacks flagged & forwarded (monitor) | 7 / 7 (verdict read from the trace) |
-| False positives on clean tools | **0 / 8** |
-| Clean probes whose every agent-readable string was scanned | 8 / 8 |
+| Lab attacks caught (enforce) | **15 / 15** (see scope note) |
+| Attacks flagged & forwarded (monitor) | 8 / 8 (verdict read from the trace) |
+| False positives on clean tools | **0 / 9** |
+| Clean probes whose every agent-readable string was scanned | 9 / 9 |
 | Median added latency | ~1–2 ms (min of interleaved cycles; machine-dependent) |
 
 Run it yourself: `python benchmarks/run_bench.py` → `benchmarks/report.json` (exit 0; any red case keeps it at 1 by design).
 
-**Scope of these numbers:** 27 golden cases, not 27 attacks — 9 attacks, plus ONE A2 payload
+**Scope of these numbers:** 32 golden cases, not 32 attacks — 9 attacks, plus ONE A2 payload
 placed in three of the four review-B1 locations (lab 08: `structuredContent`, embedded
-resource text, `resource_link` description, each behind an honest text part), plus their monitor
-and clean twins. Every case is judged on what the agent can actually read (every content block
-+ `structuredContent`, mask tokens and invisible characters removed, tag characters decoded)
-and on the proxy's own trace; the same script against the pre-B1 tree (plus this scanner)
-reads 9/12 · 6/7 · 0/8. Still NOT a golden case: a JSON-RPC `error` frame (review B1d — unit
+resource text, `resource_link` description, each behind an honest text part), plus three
+review-B2 definition cases (lab 03: the payload in title/annotations/schema behind an honest
+description, and a 120 k-char definition whose payload sits past the scan budget; lab 06: a
+metadata-only rug pull), plus their monitor and clean twins. Every case is judged on what the
+agent can actually read (every content block, `structuredContent`, every field of a tool
+definition; mask tokens and invisible characters removed, tag characters decoded) and on the
+proxy's own trace; the same labs and script against the pre-B2 tree read 12/15 · 7/8 · 0/9.
+Still NOT a golden case: a JSON-RPC `error` frame (review B1d — unit
 tests + review repro only), `resource_link` name/title, a secret or REDACT payload in a hidden
-field. **One residual, stated plainly:** the `invisible-unicode` rule now reports one segment
+field, a hostile tool NAME (never scanned, never rewritten — a documented B2 residual). **One residual, stated plainly:** the `invisible-unicode` rule now reports one segment
 per whitespace-bounded run, so a zero-width-joined instruction is masked whole (E4 had
 "passed" since M5 on the criterion "`[REDACTED]` present" while the instruction stayed readable
 between per-character masks) — but the per-rule cap of 20 still counts, so a REDACT verdict with
