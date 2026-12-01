@@ -16,6 +16,8 @@ synthesized error response.
 
 from __future__ import annotations
 
+import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from ..redaction.patterns import REDACTION_PATTERNS
@@ -36,6 +38,42 @@ MAX_SCAN_CHARS = 100_000
 
 # Hit caps: a payload repeated 1000x must not produce 1000 trace entries.
 MAX_HITS_PER_RULE = 20
+
+# Rules whose findings are whitespace-bounded SEGMENTS rather than single
+# matches — rule-specific by owner decision (no other rule, no cap, no
+# severity change). `invisible-unicode` matches ONE character at a time:
+# masked one character each, a zero-width-joined instruction stayed readable
+# between the markers ("[REDACTED]f[REDACTED]o[REDACTED]l…" still reads
+# "follow…") and the per-rule cap ran out on single characters, leaving the
+# tail untouched (A3b — the benchmark's marker check, Dec 2, E4).
+SEGMENT_RULES = frozenset({"invisible-unicode"})
+_WS = re.compile(r"\s")
+
+
+def _segments(pattern: re.Pattern[str], buf: str, limit: int) -> list[tuple[int, int]]:
+    """`pattern`'s matches in `buf`, merged where consecutive matches sit in
+    the same whitespace-bounded run; at most `limit` segments.
+
+    A whitespace-bounded run of text that contains invisible characters is
+    ONE hidden-text segment: the eye cannot see the channel, a model reads
+    the whole run — so the finding, and the mask, span it from the first to
+    the last invisible character (letters and punctuation between joiners
+    included; that collateral is the point, pinned by tests). A lone
+    invisible character (a BOM, an emoji ZWJ) is a segment of one: unchanged.
+    Merging never crosses whitespace, so it never crosses the "\\n" that joins
+    two fields of one result. Documented residual: `limit` counts segments,
+    so under a REDACT verdict more than `limit` separate hidden segments leave
+    segments `limit`+1… unmasked — the per-rule cap, exactly as before.
+    """
+    out: list[tuple[int, int]] = []
+    for m in pattern.finditer(buf):
+        if out and not _WS.search(buf[out[-1][1]:m.start()]):
+            out[-1] = (out[-1][0], m.end())
+            continue
+        if len(out) >= limit:
+            break
+        out.append((m.start(), m.end()))
+    return out
 
 SNIPPET_CONTEXT = 40  # chars shown on each side of a match
 SNIPPET_MAX = 120  # snippet hard cap after whitespace collapse
@@ -133,7 +171,8 @@ def scan(text: str) -> Verdict:
     """Scan tool-result text and return a Verdict. Never raises on input.
 
     Three passes:
-      1. the rule table over the text as-is;
+      1. the rule table over the text as-is (rules in SEGMENT_RULES report
+         one finding per whitespace-bounded run, see `_segments`);
       2. the hidden-channel pass — Unicode-tag "ASCII smuggling" payloads
          are DECODED (stego.extract_hidden_ascii) and scanned with the
          same rules, hits prefixed "smuggled:". The visible text is not
@@ -151,14 +190,19 @@ def scan(text: str) -> Verdict:
     hits: list[Hit] = []
     for rule in RULES:
         count = 0
-        for match in rule.pattern.finditer(buf):
+        found: Iterable[tuple[int, int]] = (
+            _segments(rule.pattern, buf, MAX_HITS_PER_RULE)
+            if rule.name in SEGMENT_RULES
+            else ((m.start(), m.end()) for m in rule.pattern.finditer(buf))
+        )
+        for start, end in found:
             hits.append(
                 Hit(
                     rule=rule.name,
                     category=rule.category,
                     severity=rule.severity,
-                    span=(match.start(), match.end()),
-                    snippet=_snippet(buf, match.start(), match.end()),
+                    span=(start, end),
+                    snippet=_snippet(buf, start, end),
                 )
             )
             count += 1

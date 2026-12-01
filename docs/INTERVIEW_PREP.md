@@ -37,12 +37,13 @@ transit), **record** (full JSONL trace of everything, original bytes kept).
 
 ### The numbers (evidence over claims)
 8 deliberately-malicious lab servers, 27 golden cases — each judged on what the agent
-can actually read AND on the proxy's own trace: **11/12 attacks caught in enforce,
+can actually read AND on the proxy's own trace: **12/12 attacks caught in enforce,
 7/7 flagged-and-forwarded in monitor, 0/8 false positives, ~1–2 ms median overhead.**
-The one miss is open, and I say so: zero-width text is masked one character at a
-time, so the instruction stays readable between the masks. 27 cases are 9 attacks plus
-ONE payload placed in three hidden fields — not 27 attacks. 161 automated tests, CI on
-Windows + Linux, Python 3.10–3.12.
+The honest caveat I give: the first honest check found that zero-width text was masked one
+character at a time — the instruction stayed readable between the masks — and I fixed it to
+mask whole segments; the per-rule cap of 20 segments still applies under REDACT. 27 cases are
+9 attacks plus ONE payload placed in three hidden fields — not 27 attacks, and not
+comprehensive injection detection. 173 automated tests, CI on Windows + Linux, Python 3.10–3.12.
 
 ---
 

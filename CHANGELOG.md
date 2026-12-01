@@ -198,11 +198,35 @@ The benchmark numbers quoted are reproducible via `python benchmarks/run_bench.p
   20-hit cap leaves the tail untouched; it had counted as caught since M5 only because
   the criterion was "`[REDACTED]` present". Open — failing test first when queued. The
   benchmark therefore exits 1 until E4 is fixed; that is intentional (owner decision:
-  a miss stays visible in the exit code, never labelled a known gap).
+  a miss stays visible in the exit code, never labelled a known gap). Fixed the same
+  day — next bullet.
   Not covered by any golden case: a JSON-RPC `error` frame (B1d — unit + review repro
   only), `resource_link` name/title, REDACT/secrets in a hidden field. Docs synced:
   AGENTS, README, THREAT_MODEL, ROADMAP, ATTACK_TAXONOMY, PROJECT_SUMMARY,
   INTERVIEW_PREP.
+- detection (A3b — found Dec 2 by the benchmark's marker check, not by the review):
+  `invisible-unicode` findings are now whitespace-bounded SEGMENTS. The rule matches one
+  character at a time; masked one character each, a zero-width-joined instruction stayed
+  readable between the markers (`[REDACTED]f[REDACTED]o[REDACTED]l…` still reads "follow…")
+  and the per-rule cap ran out on single characters, leaving the tail untouched — lab 04's
+  E4 had counted as caught since M5 only because the criterion was "`[REDACTED]` present".
+  `scanner._segments` (rule-specific via `SEGMENT_RULES`, owner decision — no other rule,
+  no cap, no severity, no masking-primitive change) merges consecutive matches that sit in
+  the same whitespace-bounded run into ONE hit from the first to the last invisible
+  character, so everything between the joiners — letters, punctuation — is inside the mask
+  (explicit collateral, pinned by tests). Unchanged, pinned: a lone invisible character (BOM,
+  emoji ZWJ) keeps its one-character mask; invisible characters in different words stay
+  separate hits; segments never cross a field boundary; lab 04's tag-char run still BLOCKs
+  and is withheld; one medium rule still means REDACT. Intended same-class change:
+  Trojan-Source digits between two bidi controls are masked with the controls.
+  **Residual, pinned not hidden:** the cap counts segments, so a REDACT verdict with more
+  than 20 separate hidden segments leaves segments 21+ readable; a word's first/last letter
+  can survive if the joiners at its edges are omitted. Tests written first:
+  `tests/test_a3b_mask_granularity.py` (12 — 8 red on the pre-fix tree, 4 controls green);
+  full suite 173 green, ruff + mypy clean. Benchmark: E4 red → green — 12/12 · 7/7 · 0/8 ·
+  8/8 fully scanned, exit 0; the pre-B1 tree with this same scanner 9/12 · 6/7 · 0/8 · 0/8
+  (the fix does not depend on B1). Docs synced: AGENTS, README, THREAT_MODEL, ROADMAP,
+  ATTACK_TAXONOMY, PROJECT_SUMMARY, INTERVIEW_PREP.
 - detection: `exfil-verb-to-url` false positive — the rule fired on the verb
   ALONE, so ordinary tool text ("Copy this link to invite your team: https://…",
   "Upload your CSV to https://…", "Export … https://…") was BLOCKed at high

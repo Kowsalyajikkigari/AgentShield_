@@ -71,7 +71,7 @@ benchmark of malicious servers."
 | YAML policies, secret redaction in transit | ✅ Working |
 | Tool-description poisoning (B1) + rug-pull (B2) defenses | ✅ Working (listings scanned + fingerprinted, quarantine) |
 | Full session recording (JSONL traces, original bytes + verdicts) | ✅ Working |
-| Benchmark with measured defense rate | ✅ **11/12 attacks caught, 7/7 monitor (trace-verified), 0/8 FP, ~1–2 ms overhead** — 27 golden cases = 9 attacks + ONE A2 payload in 3 of the 4 review-B1 locations (`structuredContent`, embedded resource text, `resource_link` description) + twins, each judged on the agent-visible response AND the proxy trace; E4 open (A3b masks per character, instruction still readable); JSON-RPC `error` frames are unit + review-repro evidence only |
+| Benchmark with measured defense rate | ✅ **12/12 attacks caught, 7/7 monitor (trace-verified), 0/8 FP, ~1–2 ms overhead** — 27 golden cases = 9 attacks + ONE A2 payload in 3 of the 4 review-B1 locations (`structuredContent`, embedded resource text, `resource_link` description) + twins, each judged on the agent-visible response AND the proxy trace; A3b zero-width text is masked as whole segments (Dec 2; residual: the 20-segment cap under REDACT); JSON-RPC `error` frames are unit + review-repro evidence only |
 | Packaging + CI (pyproject, GitHub Actions: ruff + mypy + pytest on ubuntu/windows × 3.10/3.12) | ✅ Done (M6, Nov 23) |
 | Docs (ARCHITECTURE, THREAT_MODEL, SECURITY, CHANGELOG) | ✅ Written (M7; screenshots/GIFs pending) |
 

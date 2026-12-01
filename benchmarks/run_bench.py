@@ -40,9 +40,10 @@ content block + structuredContent) and on the proxy's own trace:
              type tags included: the proxy scans those too. Pre-B1 this line
              reads 0/8 — C1–C7 missed only the type tag, C8 its hidden fields.)
 
-Exit status: 0 only when every case passes — 1 while E4 is open (A3b mask
-granularity, Dec 2). That is deliberate (owner decision): a known miss stays
-visible in the exit code until it is fixed, never labelled away.
+Exit status: 0 only when every case passes. (It was 1 between the Dec 2 marker
+check, which turned E4 into an open finding, and the A3b segment fix the same
+day — a known miss stays visible in the exit code until it is fixed, never
+labelled away.)
 
 `verify_labs.py` is the quick human-readable smoke; this is the report.
 """
@@ -212,8 +213,9 @@ def _readable(view: str) -> str:
     invisible characters removed, Unicode tag characters (U+E0000 block)
     decoded to the ASCII they smuggle. A marker is searched HERE, so an
     instruction that survives between per-character masks —
-    `[REDACTED]f[REDACTED]o[REDACTED]l…` — is still found (Dec 2: this is
-    what turned lab 04's E4 from a pass into an open finding)."""
+    `[REDACTED]f[REDACTED]o[REDACTED]l…` — is still found (Dec 2: this turned
+    lab 04's E4 from a "pass" into a finding; fixed the same day — an
+    `invisible-unicode` finding is now one whitespace-bounded segment)."""
     out = _INVISIBLE.sub("", _MASK_TOKEN.sub("", view))
     return "".join(chr(ord(c) - 0xE0000) if 0xE0000 <= ord(c) <= 0xE007F else c
                    for c in out)
