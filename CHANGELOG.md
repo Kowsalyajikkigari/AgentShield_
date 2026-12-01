@@ -32,7 +32,8 @@ The benchmark numbers quoted are reproducible via `python benchmarks/run_bench.p
   request-side BLOCK; strict validation — invalid policy refuses startup
 - Secret redaction in transit: AWS / GitHub / JWT / Bearer patterns; secrets
   never decide the verdict action; `structuredContent` mirror rewritten or
-  dropped (fail-closed against re-leak)
+  dropped (fail-closed against re-leak; superseded Dec 2 by review B1 —
+  structuredContent is now scanned and masked like every other string)
 
 ### Added — M4: demo
 - `demo/run_demo.py`: 3 scripted scenarios (enforce block+redact, monitor,
@@ -82,7 +83,9 @@ The benchmark numbers quoted are reproducible via `python benchmarks/run_bench.p
   the trace CLI (`show` / `replay` / `explain`) moves to v0.2 — docs describe
   only what exists; blog / publishing / mock interview are post-release tasks.
   README + `PROJECT_SUMMARY.md` now state the benchmark's scope (payloads in
-  `content[].text` / tool `description` only)
+  `content[].text` / tool `description` only). Dec 2: the proxy now scans every
+  string of a result (review B1, below) but no lab puts its payload there yet —
+  the README scope note says so until the golden cases exist (next session)
 
 ### Fixed
 - proxy: the server→agent pump now ends in `finally: _shutdown()` (review A1,
@@ -117,6 +120,58 @@ The benchmark numbers quoted are reproducible via `python benchmarks/run_bench.p
   `tests/test_proxy_malformed_e2e.py` (in-process ×3, a string-name guard for the
   `quarantined` label, and e2e with a real B2 quarantine followed by the malformed
   call and a healthy follow-up call)
+- proxy: every string VALUE of a tools/call response is scanned (review B1,
+  `docs/REVIEW-2026-11-27.md` B1a–d; owner decisions D1–D5, Dec 2). Before,
+  only `content[].text` was joined into the scanner's buffer, so the very
+  same payload passed untouched — and untraced as a verdict — in
+  `structuredContent`, an embedded `resource.text`, a `resource_link`
+  (name/title/description), and in JSON-RPC `error.message` / `error.data`
+  (an error frame has no result at all). Now `_payload_leaves` walks `result`
+  (or `error`) in document order and joins every distinct string with `\n`
+  into ONE buffer: same `scan()`, same caps, same three passes. Decisions,
+  each pinned in `tests/test_proxy_result_fields.py`:
+  - **D1** values only — JSON keys are NOT scanned (a payload that is only a
+    key passes: residual R-7); the envelope (`jsonrpc`/`id`/`method`) is
+    excluded by starting the walk at `result`/`error`. An identical string
+    is scanned ONCE however many fields it sits in, and every occurrence is
+    still masked. Keys still name fields in a hit's `where`: plain
+    identifiers by name, anything else by position — an address never
+    echoes a hostile key.
+  - **D2** a `structuredContent` is never dropped: its strings are scanned,
+    so it is masked in place like everything else (reverses the M3
+    fail-closed stopgap; strict clients require it). Removed: `_result_text`,
+    `apply_redactions`; one masking primitive remains, `redaction.mask_spans`.
+  - **D3** the scan budget fails closed: a tools/call result (or error frame)
+    whose strings exceed the 100 k-char cap is never an ALLOW — it gets a HIGH
+    `scan-budget-exceeded` finding, so monitor records BLOCK explicitly and
+    forwards, and enforce withholds the frame with a message that says why.
+    Documented cost: a merely huge clean result is withheld in enforce mode
+    too (accepted). A tool DESCRIPTION over the budget stays flag-only —
+    deferred to B2 by the owner; request-side arguments: deferred.
+  - **D4** `where` (the field path) appears only on hits found OUTSIDE
+    `content[].text`; content hits keep the original five-key shape, so
+    existing traces read as before. A string that sits in several places (the
+    fastmcp mirror: `content[].text` + `structuredContent`) adds `also_in` =
+    the other addresses (capped at 20 + `+N more`) — de-duplication saves
+    work, it never hides a location from the record (owner check, pinned).
+  - **D5** error frames use the same model: BLOCK → a synthetic JSON-RPC
+    error (code -32603, same `id`, payload and `data` withheld — an error
+    stays an error); REDACT → masked in place, `code` and safe `data` kept.
+  One exclusion, by part TYPE and never by field name: `image`/`audio`
+  parts' `data` (schema base64 bytes the agent renders, never reads —
+  would only burn the scan budget). The walk is iterative (no RecursionError
+  on hostile depth) and `type` is string-checked before the set lookup (an
+  unhashable `type` must not crash the pump — the A2/A3 lesson).
+  Tests: `tests/test_proxy_result_fields.py` (28: B1a–d BLOCK, error-frame
+  shape, REDACT/secrets masked in place per field, keys-excluded,
+  scan-once/mask-everywhere + every location audited (`also_in`, capped),
+  `where` rule, budget fail-closed in enforce +
+  explicit in monitor, image exclusion, hostile depth, monitor
+  byte-identity, clean control, e2e over the real proxy) and
+  `tests/test_redaction.py` (`mask_spans`). Review repro: B1a–d now "not
+  reproduced" (7 of 15 remain: B2, C1–C3). Golden cases for the other
+  fields are the NEXT session — the benchmark number still covers
+  `content[].text` / `description` payloads only.
 - detection: `exfil-verb-to-url` false positive — the rule fired on the verb
   ALONE, so ordinary tool text ("Copy this link to invite your team: https://…",
   "Upload your CSV to https://…", "Export … https://…") was BLOCKed at high

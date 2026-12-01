@@ -43,22 +43,40 @@ SNIPPET_MAX = 120  # snippet hard cap after whitespace collapse
 
 @dataclass(frozen=True)
 class Hit:
-    """One rule match inside the scanned text."""
+    """One rule match inside the scanned text.
+
+    `where` names the FIELD the match sat in when several strings were
+    scanned together: the proxy joins a response's strings into one buffer
+    and tags a hit found OUTSIDE ``content[].text`` with its address, e.g.
+    ``result.structuredContent.note`` (owner decision D4 — a hit in content
+    text keeps the original five-key shape). `also_in` lists the OTHER
+    addresses holding the identical string (the proxy scans each distinct
+    string once), so the record never hides a multi-location finding. The
+    scanner itself only ever sees text, so it leaves both empty; empty ones
+    are omitted from the JSON (existing traces read as before).
+    """
 
     rule: str
     category: str
     severity: str
     span: tuple[int, int]
     snippet: str  # collapsed context — never the full payload (trace hygiene)
+    where: str = ""  # address of the string this hit was found in (proxy-set)
+    also_in: tuple[str, ...] = ()  # other addresses of the same string (proxy-set, dedup)
 
     def to_json(self) -> dict:
-        return {
+        out = {
             "rule": self.rule,
             "category": self.category,
             "severity": self.severity,
             "span": list(self.span),
             "snippet": self.snippet,
         }
+        if self.where:
+            out["where"] = self.where
+        if self.also_in:
+            out["also_in"] = list(self.also_in)
+        return out
 
 
 @dataclass(frozen=True)

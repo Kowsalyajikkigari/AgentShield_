@@ -103,8 +103,10 @@ you're cautious (verdicts, no blocking), then flip to `enforce`.
 Run it yourself: `python benchmarks/run_bench.py` → `benchmarks/report.json`.
 
 **Scope of these numbers:** every lab delivers its payload through `content[].text` or a
-tool `description`. Other channels (`structuredContent`, embedded resources, JSON-RPC
-`error` text, batch arrays, server-initiated messages) have no golden case yet and are being
+tool `description`. Since Dec 2 (review B1) the proxy scans every string VALUE of a result —
+`structuredContent`, embedded resources, `resource_link` fields, JSON-RPC `error` text too —
+but no lab puts its payload there yet, so those paths are covered by unit tests + the review
+repro only, not by this number. Batch arrays and server-initiated messages are still being
 hardened (`docs/REVIEW-2026-11-27.md`, groups B/C).
 
 ## ⚠️ Limitations (read before deploying)

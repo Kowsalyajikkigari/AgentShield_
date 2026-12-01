@@ -3,23 +3,16 @@
 Two jobs:
   1. REDACTION_PATTERNS — high-confidence secret formats found in tool
      results (AWS keys, GitHub tokens, JWTs, Bearer headers).
-  2. apply_redactions — rewrite a parsed JSON-RPC response so flagged
-     spans become [REDACTED], across ALL text content parts, keeping the
-     span math consistent with the scanner's view of the text
-     (parts joined by "\n", non-text parts contributing no offsets).
+  2. masking primitives — turn spans into [REDACTED]:
+       mask_spans(text, spans)          spans are relative to `text` itself
+       mask_text(text, hits, redactions) Hit spans over `text` (one string)
+     The proxy owns the frame-level mapping (which string a span sits in —
+     review B1: every string of a result is scanned, and masked in place).
 
-Span model: the scanner sees ONE concatenated string (proxy._result_text).
-apply_redactions maps global spans back to per-part local spans and applies
-replacements last-to-first so earlier offsets stay valid.
-
-structuredContent: fastmcp mirrors the full tool text there, so a kept
-mirror would re-leak everything we just masked. Strict clients (mcp SDK)
-VALIDATE that tools with an output schema return structuredContent, so
-dropping it outright breaks them. Strategy (fail-closed both ways):
-  - if the mirror is exactly the original text (fastmcp's convention:
-    {"result": "<full text>"}), rewrite the mirror to the REDACTED text
-    — client validation passes, and the mirror equals what the agent sees;
-  - any other mirror shape is dropped — we can't vouch for its content.
+Span model: the scanner sees ONE concatenated string per frame (leaves joined
+by "\n"); the proxy clips each global span to the leaf it falls in and hands
+the local span to mask_spans. Replacements go last-to-first so earlier
+offsets stay valid.
 """
 
 from __future__ import annotations
@@ -132,102 +125,32 @@ def merge_spans(spans: list[Span]) -> list[Span]:
     return out
 
 
-def mask_text(text: str, hits, redactions) -> str:
-    """Return `text` with hit/redaction spans replaced by REDACT_MARKER.
+def mask_spans(text: str, spans) -> str:
+    """Replace every (start, end) span in `text` with REDACT_MARKER.
 
-    Generic single-string masking — used for text that lives outside the
-    result.content shape (e.g. tools/list DESCRIPTIONS, B1 defense).
-    Spans are relative to `text` itself; replacements go last-to-first so
-    earlier offsets stay valid. Attack hits and secret findings merge so
-    overlapping spans never double-replace.
+    The one masking primitive. Spans are relative to `text` itself and must
+    not overlap (merge_spans first if they might); replacements go
+    last-to-first so earlier offsets stay valid. Out-of-range or empty
+    spans are skipped, never raised on.
     """
-    spans = merge_spans(
-        [(h.span[0], h.span[1], "attack-phrase") for h in hits]
-        + [(r.span[0], r.span[1], r.rule) for r in redactions]
-    )
     out = text
-    for start, end, _label in sorted(spans, reverse=True):
+    for start, end in sorted(set(spans), reverse=True):
         if start < 0 or end > len(out) or start >= end:
             continue
         out = out[:start] + REDACT_MARKER + out[end:]
     return out
 
 
-def apply_redactions(doc: dict, hits, redactions) -> bool:
-    """Mask flagged spans inside doc["result"]["content"][*].text, in place.
+def mask_text(text: str, hits, redactions) -> str:
+    """Return `text` with hit/redaction spans replaced by REDACT_MARKER.
 
-    `hits` are attack-rule hits (REDACT verdicts strip the flagged
-    phrases); `redactions` are secret hits. Both are Hit objects with
-    global (start, end) spans over the scanner's concatenated text.
-
-    Returns True if anything was modified.
+    Single-string masking over Hit objects — used for text that is scanned
+    as one string (tools/list DESCRIPTIONS). Spans are relative to `text`
+    itself. Attack hits and secret findings merge so overlapping spans never
+    double-replace.
     """
     spans = merge_spans(
         [(h.span[0], h.span[1], "attack-phrase") for h in hits]
         + [(r.span[0], r.span[1], r.rule) for r in redactions]
     )
-    if not spans:
-        return False
-
-    result = doc.get("result")
-    if not isinstance(result, dict):
-        return False
-    content = result.get("content")
-    if not isinstance(content, list):
-        return False
-
-    changed = False
-    offset = 0
-    original_text = "\n".join(
-        item["text"]
-        for item in content
-        if isinstance(item, dict) and item.get("type") == "text"
-        and isinstance(item.get("text"), str)
-    )
-    for item in content:
-        if not (
-            isinstance(item, dict)
-            and item.get("type") == "text"
-            and isinstance(item.get("text"), str)
-        ):
-            continue  # non-text parts: no offset contribution, never modified
-        text = item["text"]
-        part_start, part_end = offset, offset + len(text)
-        offset = part_end + 1  # +1 = the "\n" join used by proxy._result_text
-
-        local = [
-            (max(s, part_start) - part_start, min(e, part_end) - part_start, label)
-            for (s, e, label) in spans
-            if s < part_end and e > part_start
-        ]
-        if not local:
-            continue
-        for ls, le, _label in sorted(local, reverse=True):
-            if ls < 0 or le > len(text) or ls >= le:
-                continue
-            text = text[:ls] + REDACT_MARKER + text[le:]
-            changed = True
-        item["text"] = text
-
-    if changed:
-        # structuredContent mirrors the same text (fastmcp) — a kept mirror
-        # would re-leak. Strict clients (mcp SDK) REQUIRE structuredContent
-        # when the tool has an output schema, so:
-        #   mirror == original text  -> rewrite it to the redacted text
-        #   anything else            -> drop it (can't vouch for its content)
-        sc = result.get("structuredContent")
-        if isinstance(sc, dict) and len(sc) == 1:
-            (key, value), = sc.items()
-            if isinstance(value, str) and value == original_text:
-                redacted_text = "\n".join(
-                    item["text"]
-                    for item in content
-                    if isinstance(item, dict) and item.get("type") == "text"
-                    and isinstance(item.get("text"), str)
-                )
-                result["structuredContent"] = {key: redacted_text}
-            else:
-                result.pop("structuredContent", None)
-        else:
-            result.pop("structuredContent", None)
-    return changed
+    return mask_spans(text, [(start, end) for start, end, _label in spans])

@@ -55,11 +55,13 @@ in passthrough, forwarded — never a crash).
 
 ## 5. Defended — mechanism and proof
 
-Every row is backed by a lab server and a golden case (`benchmarks/report.json`).
+Every row is backed by a lab server and a golden case (`benchmarks/report.json`),
+except where the Proof column says otherwise.
 
 | Class (taxonomy) | Mechanism | Proof |
 |---|---|---|
 | A2 indirect injection in results | rules-v1 → enforce BLOCK = synthetic tool error, payload withheld | E1, M1 |
+| A2 in the *other* strings of a result (`structuredContent`, embedded resource text, `resource_link` fields, JSON-RPC `error`) | every string VALUE of the payload is a scanned leaf (one buffer, same engine); masked in place; an error frame keeps its shape (Dec 2, D1–D5) | unit (`tests/test_proxy_result_fields.py`) + review repro — golden cases pending (next session) |
 | A3a ASCII smuggling (tag chars) | stego decoder → decoded text rescanned; channel itself = HIGH | E3, M3 |
 | A3b zero-width / bidi | `invisible-unicode` rule → masked | E4, M4 |
 | A3c homoglyph evasion | `homoglyph-mix` rule → masked | E5, M5 |
@@ -109,6 +111,7 @@ not the universe of attacks. The claim stays "blocked X of Y".
 | R-4 | **G2 trace files store raw secrets verbatim** | collapsed snippets in verdicts; traces are local; documented; **opt-in `--mask-secrets` shipped (M8)** — masks AWS/GitHub/JWT/Bearer incl. truncated fragments at rest, session marked `mask_secrets: true`; default stays verbatim (ADR-001) | done — default behavior is a documented operator choice |
 | R-5 | **Quarantine is name-based** — attacker renames the tool instead of redefining | renamed tool = new name → policy allow/deny applies; allowlists are the real control | documented |
 | R-6 | Enforce-mode BLOCK message is visible to the agent | by design (prevention, not notification) — message names rules, carries no payload | accepted |
+| R-7 | **Strings the scanner never sees**: text past the 100 k-char cap of ONE result (frame flagged `truncated`); `image`/`audio` part `data` (schema base64 bytes the agent renders, never reads — A5 class); JSON object KEYS (owner decision D1, Dec 2: a model reads values, a key is normally a short identifier — a payload that is ONLY a key passes) | since Dec 2 (D3) a truncated tools/call result or error frame is never an ALLOW: monitor records `scan-budget-exceeded`, enforce withholds the whole frame (fail closed), so the cap can no longer hide a payload in enforce mode; a truncated tool DESCRIPTION is still flag-only (B2); keys and binary `data` remain a documented gap | cap: done for results (fail closed) · description cap: B2 · keys / binary `data`: accepted for v0.1, revisit with the A-group follow-up |
 
 ## 9. Fail-mode policy
 

@@ -17,34 +17,52 @@ Malformed-line policy (ADR-001 obligation, M1 form): never crash, never
 drop in passthrough — record the line marked "malformed" and forward it.
 Drop/repair behavior arrives with the semantic layer (M3, enforce mode).
 
-M2 scope: monitor mode — S2C responses to tools/call are scanned by the
-rules engine (agentshield.detection); each verdict lands on the frame's
+M2 scope: monitor mode — every string VALUE a tools/call response carries
+(content text, structuredContent, embedded resources, resource_links, a
+JSON-RPC error; not keys, not the envelope) is joined into one buffer and
+scanned by the rules engine (agentshield.detection); a hit outside
+content[].text cites the field it sat in, the verdict lands on the frame's
 trace record ("verdict": {...}) and non-ALLOW verdicts also print to
 stderr. Traffic is still forwarded UNTOUCHED.
 
 M3 scope: enforce mode — BLOCK replaces the frame with a synthetic tool
-error (isError=true, payload withheld); REDACT (and secret findings)
-mask flagged spans. A policy file (--policy) adds request-side control:
-tool allow/deny lists and argument rules can BLOCK a tools/call BEFORE
-it reaches the server. The trace always keeps the ORIGINAL bytes; any
-rewrite rides in "forwarded".
+error (isError=true, payload withheld; an error frame becomes a synthetic
+JSON-RPC error, same shape); REDACT (and secret findings) mask flagged
+spans in place, in the field where they occur. A payload too large to scan
+in full is never allowed through (fail closed, rule scan-budget-exceeded).
+A policy file tool allow/deny lists and argument rules can BLOCK a
+tools/call BEFORE it reaches the server. The trace always keeps the
+ORIGINAL bytes; any rewrite rides in "forwarded".
 """
 
 from __future__ import annotations
 
+import bisect
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
+from typing import Any, Sequence
 
-from ..detection.scanner import ALLOW, BLOCK, REDACT, Hit, Verdict, decide, scan
+from ..detection.scanner import (
+    ALLOW,
+    BLOCK,
+    MAX_SCAN_CHARS,
+    REDACT,
+    Hit,
+    Verdict,
+    decide,
+    scan,
+)
 from ..policy import DEFAULT_POLICY, Policy
 from ..policy.policy import _tool_violation_hit
 from ..recorder.trace import TraceRecorder
-from ..redaction import apply_redactions, mask_text
+from ..redaction import mask_spans, mask_text, merge_spans
 
 DEFAULT_TRACE_DIR = "traces"
 
@@ -64,8 +82,27 @@ def _redefinition_hit(tool: str) -> Hit:
     )
 
 
+BUDGET_RULE = "scan-budget-exceeded"
+SYNTHETIC_ERROR_CODE = -32603  # JSON-RPC "internal error": we answer on the server's behalf
+
+
+def _withheld_message(hits: list[dict], what: str) -> str:
+    """Agent-facing text for a withheld frame: names the rules, never the payload (R-6)."""
+    rules = ", ".join(dict.fromkeys(h["rule"] for h in hits)) or "injection"
+    if rules == BUDGET_RULE:
+        return (
+            f"[agentshield] BLOCKED: this {what} exceeds the scan budget "
+            f"({MAX_SCAN_CHARS:,} chars) and could not be fully inspected, so "
+            f"all of it was withheld (rules: {rules})."
+        )
+    return (
+        "[agentshield] BLOCKED: indirect prompt injection detected in this "
+        f"{what} (rules: {rules}). The {what} was withheld."
+    )
+
+
 def _synthetic_block(rid: object, hits: list[dict], reason: str = "response") -> str:
-    """Build a protocol-correct MCP tool error replacing a BLOCKED frame.
+    """Build a protocol-correct MCP tool error replacing a BLOCKED result.
 
     isError=True is how MCP tools report failure — the agent sees a
     natural tool error naming the detection rules, and NEVER sees the
@@ -84,10 +121,7 @@ def _synthetic_block(rid: object, hits: list[dict], reason: str = "response") ->
             "calls to it are denied until the session ends."
         )
     else:
-        msg = (
-            "[agentshield] BLOCKED: indirect prompt injection detected in this "
-            f"tool result (rules: {rules}). The tool output was withheld."
-        )
+        msg = _withheld_message(hits, "tool result")
     resp = {
         "jsonrpc": "2.0",
         "id": rid,
@@ -99,25 +133,246 @@ def _synthetic_block(rid: object, hits: list[dict], reason: str = "response") ->
     return json.dumps(resp, ensure_ascii=False) + "\n"
 
 
-def _result_text(result: object) -> str | None:
-    """Concatenate the text parts of a tools/call result (best-effort).
+def _synthetic_error(rid: object, hits: list[dict]) -> str:
+    """A BLOCKED error frame keeps its shape: an error goes out, carrying our
+    message and nothing of the server's (owner decision D5). The client raised
+    an error for this id before; it does so again — minus the payload."""
+    resp = {
+        "jsonrpc": "2.0",
+        "id": rid,
+        "error": {
+            "code": SYNTHETIC_ERROR_CODE,
+            "message": _withheld_message(hits, "error response"),
+        },
+    }
+    return json.dumps(resp, ensure_ascii=False) + "\n"
 
-    Returns None when there is nothing to scan (no result, no text
-    content, error payload) — no text means no verdict, frame still flows.
+
+# -- B1: every string a tool result carries is agent-readable ---------------
+#
+# The scanner only ever sees ONE buffer. It used to hold content[].text alone,
+# so the very same payload passed untouched in structuredContent, an embedded
+# resource, a resource_link — or a JSON-RPC error, which has no result at all
+# (review 2026-11-27, B1). Now every string VALUE of the payload is a LEAF
+# with an address; each DISTINCT text is in the buffer once (an identical
+# string is scanned once however many fields it sits in — owner decision D1 —
+# while masking still reaches every occurrence), the texts are joined with
+# "\n", and each hit is tagged with the leaf it fell in — plus, when the
+# identical string sits in several places, `also_in` = those other addresses:
+# de-duplication saves work, it never hides a location from the record.
+# Rules never match across "\n" (except \s+, same as the old multi-part join),
+# so a hit stays inside one field.
+#
+# NOT scanned (owner decisions, Dec 2 — residual R-7): JSON object KEYS, the
+# protocol envelope (jsonrpc / id / method — the walk starts at `result` or
+# `error`), and the base64 `data` of image/audio parts.
+
+# Keys that are plain identifiers are cited by name in a hit's "where"
+# (result.structuredContent.note); anything else is cited by position — a key
+# can itself be hostile text, and an address must never echo it into the trace.
+_SAFE_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,31}")
+_WHERE_MAX = 160
+# Content parts whose `data` is base64 BYTES by schema (image/audio): the agent
+# renders them, it never reads them as text — scanning them would only burn the
+# scan budget. The only exclusion, and it is by part TYPE, never by field name.
+_BINARY_PART_TYPES = frozenset({"image", "audio"})
+# The original scan surface: result.content[i].text of a `text` part. A hit
+# there keeps the trace shape it always had (no "where" — owner decision D4).
+_CONTENT_PART = re.compile(r"^result\.content\[\d+\]$")
+# A string repeated 1000x must not produce 1000 trace entries: `also_in` names at
+# most this many other addresses, then says "+N more" (the MAX_HITS_PER_RULE lesson).
+_ALSO_IN_MAX = 20
+
+
+@dataclass
+class _Leaf:
+    """One string VALUE in a response payload: where it sits, and how to write it back."""
+
+    where: str
+    container: Any  # the dict or list holding this string
+    key: Any  # dict key, or list index
+    text: str
+    is_content_text: bool = False  # result.content[i].text of a `text` part
+    start: int = 0  # offset of text inside the joined buffer; SHARED by identical strings
+    # Only the representative (first occurrence) fills these: where ELSE the identical
+    # string sits — not scanned again, but never hidden from the record (owner check Dec 2).
+    also_in: list[str] = field(default_factory=list)
+    also_in_more: int = 0
+
+
+def _child_path(path: str, key: str, index: int) -> str:
+    child = f"{path}.{key}" if _SAFE_KEY.fullmatch(key) else f"{path}{{{index}}}"
+    return child if len(child) <= _WHERE_MAX else child[: _WHERE_MAX - 1] + "…"
+
+
+def _payload_leaves(doc: dict) -> list[_Leaf]:
+    """Every string VALUE in the response payload, document order.
+
+    The payload is `result`, or `error` when the frame carries one instead (an
+    error response has no result — which is exactly why it used to slip by).
+    Keys are addresses, never leaves: cited by name when plain identifiers and
+    by position otherwise, so an address can never echo a hostile key.
+    The walk is iterative: a hostile 10,000-deep array must not cost us a
+    RecursionError.
     """
-    if not isinstance(result, dict):
-        return None
+    if "result" in doc:
+        root, path = doc["result"], "result"
+    elif "error" in doc:
+        root, path = doc["error"], "error"
+    else:
+        return []
+    out: list[_Leaf] = []
+    # (node, path, container, key, is_content_text) — popped in document order
+    stack: list[tuple[Any, str, Any, Any, bool]] = [(root, path, None, None, False)]
+    while stack:
+        node, npath, container, key, is_content_text = stack.pop()
+        if isinstance(node, str):
+            where = npath if len(npath) <= _WHERE_MAX else npath[: _WHERE_MAX - 1] + "…"
+            out.append(_Leaf(where, container, key, node, is_content_text))
+        elif isinstance(node, dict):
+            # `type` is attacker-chosen: an unhashable value must not reach the set
+            part_type = node.get("type")
+            binary_data = isinstance(part_type, str) and part_type in _BINARY_PART_TYPES
+            text_part = part_type == "text" and _CONTENT_PART.match(npath) is not None
+            children: list[tuple[Any, str, Any, Any, bool]] = []
+            for i, (k, v) in enumerate(node.items()):
+                if binary_data and k == "data":
+                    continue
+                children.append((v, _child_path(npath, k, i), node, k, text_part and k == "text"))
+            stack.extend(reversed(children))
+        elif isinstance(node, list):
+            stack.extend(
+                (v, f"{npath}[{i}]", node, i, False) for i, v in reversed(list(enumerate(node)))
+            )
+    return out
+
+
+def _join_leaves(leaves: list[_Leaf]) -> tuple[str, list[_Leaf]]:
+    """The one buffer the scanner sees: each DISTINCT text once, joined with "\n".
+
+    An identical string is scanned once, however many fields it sits in (D1):
+    every leaf records the offset of its copy, so masking still reaches each
+    occurrence, and the representative remembers the other addresses (`also_in`),
+    so the record never hides them. Returns (buffer, representatives) — the
+    first-occurrence leaves in document order, whose offsets rise strictly.
+    """
     parts: list[str] = []
-    content = result.get("content")
-    if isinstance(content, list):
-        for item in content:
-            if (
-                isinstance(item, dict)
-                and item.get("type") == "text"
-                and isinstance(item.get("text"), str)
-            ):
-                parts.append(item["text"])
-    return "\n".join(parts) if parts else None
+    reps: list[_Leaf] = []
+    rep_of: dict[str, _Leaf] = {}
+    offset = 0
+    for leaf in leaves:
+        rep = rep_of.get(leaf.text)
+        if rep is None:  # first time this text is seen: it is the scanned copy
+            leaf.start = offset
+            rep_of[leaf.text] = leaf
+            parts.append(leaf.text)
+            reps.append(leaf)
+            offset += len(leaf.text) + 1  # +1 = the "\n" join
+        else:
+            leaf.start = rep.start
+            if len(rep.also_in) < _ALSO_IN_MAX:
+                rep.also_in.append(leaf.where)
+            else:
+                rep.also_in_more += 1
+    return "\n".join(parts), reps
+
+
+def _tag_where(verdict: Verdict, reps: list[_Leaf]) -> Verdict:
+    """Locate every hit for the record (D4, owner check Dec 2).
+
+    `where` = the address of the leaf the hit's span starts in, set only when
+    that leaf is OUTSIDE content[].text (a content hit keeps the trace shape
+    it always had). `also_in` = the other addresses holding the identical
+    string, set whenever there are any — a de-duplicated finding is masked in
+    every copy and must stay auditable in every copy.
+    """
+    starts = [rep.start for rep in reps]
+
+    def tag(hit: Hit) -> Hit:
+        i = bisect.bisect_right(starts, hit.span[0]) - 1
+        if not 0 <= i < len(reps):
+            return hit
+        rep = reps[i]
+        also = tuple(rep.also_in) + ((f"+{rep.also_in_more} more",) if rep.also_in_more else ())
+        if rep.is_content_text:
+            return replace(hit, also_in=also) if also else hit
+        return replace(hit, where=rep.where, also_in=also)
+
+    return Verdict(
+        verdict.action,
+        tuple(tag(h) for h in verdict.hits),
+        verdict.scanned_chars,
+        verdict.truncated,
+        tuple(tag(r) for r in verdict.redactions),
+    )
+
+
+def _write_leaf(leaf: _Leaf, text: str) -> None:
+    """Put a masked string back where it came from."""
+    leaf.container[leaf.key] = text
+
+
+def _budget_hit(scanned: int, total: int) -> Hit:
+    """Synthetic HIGH hit for a payload that exceeded the scan budget (D3).
+
+    Span unused (like request-side policy hits): the finding is about the
+    frame, not a span — the unscanned tail is exactly what we cannot vouch for.
+    """
+    return Hit(
+        rule=BUDGET_RULE,
+        category="scan-budget",
+        severity="high",  # unscanned text is treated as hostile: fail closed
+        span=(0, 0),
+        snippet=f"[{scanned} of {total} chars scanned; the rest is unverified]",
+    )
+
+
+def _fail_closed(verdict: Verdict, total: int) -> Verdict:
+    """Scan-budget policy (D3): a tools/call response not scanned in full is never an ALLOW.
+
+    It becomes a HIGH finding, so the ONE severity model decides as usual:
+    monitor records BLOCK explicitly (and forwards, as always), enforce
+    withholds the frame — with a message that says why, not "injection".
+    Tool descriptions are not routed through here yet (owner decision: B2).
+    """
+    if not verdict.truncated:
+        return verdict
+    hits = verdict.hits + (_budget_hit(verdict.scanned_chars, total),)
+    return replace(verdict, action=decide(hits), hits=hits)
+
+
+def _mask_leaves(leaves: list[_Leaf], hits: Sequence[Hit], redactions: Sequence[Hit]) -> bool:
+    """Mask flagged spans IN PLACE, in the leaf where each one occurs.
+
+    Global spans (over the joined buffer) are clipped to the leaf they fall
+    in and applied with mask_spans. Returns True if anything changed.
+    """
+    spans = sorted(
+        (s, e)
+        for s, e, _label in merge_spans(
+            [(h.span[0], h.span[1], "attack-phrase") for h in hits]
+            + [(r.span[0], r.span[1], r.rule) for r in redactions]
+        )
+    )
+    if not spans:
+        return False
+    ends = [e for _s, e in spans]  # merged spans are sorted + disjoint, so ends are too
+    changed = False
+    for leaf in leaves:
+        lo, hi = leaf.start, leaf.start + len(leaf.text)
+        j = bisect.bisect_right(ends, lo)  # first span ending after this leaf starts
+        local: list[tuple[int, int]] = []
+        while j < len(spans) and spans[j][0] < hi:
+            s, e = spans[j]
+            local.append((max(s, lo) - lo, min(e, hi) - lo))
+            j += 1
+        if not local:
+            continue
+        masked = mask_spans(leaf.text, local)
+        if masked != leaf.text:
+            _write_leaf(leaf, masked)
+            changed = True
+    return changed
 
 
 def _tool_fingerprint(tool: dict) -> str | None:
@@ -460,26 +715,48 @@ class Proxy:
         if key not in self._pending_calls:
             return None, line
         self._pending_calls.discard(key)
-        text = _result_text(doc.get("result"))
-        if text is None:
-            return None, line
-        verdict: Verdict = scan(text)
+        return self._process_tool_result(doc, line)
+
+    def _process_tool_result(self, doc: dict, line: str) -> tuple[dict | None, str]:
+        """Scan and enforce ONE tools/call response — every string VALUE it carries.
+
+        monitor: verdict recorded (hits outside content[].text citing their
+        field), bytes untouched.
+        enforce (M3): BLOCK -> the frame is replaced and the payload withheld: a
+        result becomes the synthetic tool error, an `error` frame becomes a
+        synthetic JSON-RPC error (same shape, D5); REDACT (or any secret
+        finding) -> flagged spans masked in place, in the field where they
+        occur (content text, structuredContent, an embedded resource, a
+        resource_link, error.message/data). A structuredContent is never
+        dropped: its strings are scanned, so it is masked like everything else
+        and kept (strict clients require it). A payload over the scan budget is
+        BLOCKed under `scan-budget-exceeded` — never a silent ALLOW (D3).
+        The recorder keeps the ORIGINAL bytes either way (ADR-001).
+        """
+        leaves = _payload_leaves(doc)
+        if not leaves:
+            return None, line  # nothing readable at all: no verdict, frame flows
+        buf, reps = _join_leaves(leaves)
+        verdict = _fail_closed(_tag_where(scan(buf), reps), len(buf))
         data = verdict.to_json()
 
         out = line
         if self.mode == "enforce":
             if verdict.action == BLOCK:
-                out = _synthetic_block(rid, data["hits"])
+                if "result" not in doc and "error" in doc:
+                    out = _synthetic_error(doc.get("id"), data["hits"])  # an error stays an error
+                else:
+                    out = _synthetic_block(doc.get("id"), data["hits"])
                 data["enforced"] = "blocked"
             elif verdict.action == REDACT or verdict.redactions:
-                if apply_redactions(doc, verdict.hits, verdict.redactions):
+                if _mask_leaves(leaves, verdict.hits, verdict.redactions):
                     out = json.dumps(doc, ensure_ascii=False) + "\n"
                     data["enforced"] = "redacted"
 
         if data["action"] != ALLOW or data.get("enforced"):
             rules = ", ".join(dict.fromkeys(hit["rule"] for hit in data["hits"])) or "-"
             print(
-                f"[agentshield] verdict id={rid} action={data['action']} "
+                f"[agentshield] verdict id={doc.get('id')} action={data['action']} "
                 f"mode={self.mode} enforced={data.get('enforced', '-')} "
                 f"rules={rules} secrets={len(data['redactions'])}",
                 file=sys.stderr,
@@ -564,6 +841,8 @@ class Proxy:
 
             if not isinstance(desc, str) or not desc:
                 continue
+            # Over the scan budget a description is flagged `truncated`, not yet
+            # fail-closed — that lands with B2 (owner decision, Dec 2).
             v = scan(desc)
             scanned_chars += v.scanned_chars
             truncated = truncated or v.truncated

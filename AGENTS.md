@@ -1,7 +1,8 @@
 # AGENTS.md — briefing for AI coding agents
 
 > **Read this first in every session.** It replaces re-reading ~5,000 lines of code + docs.
-> Baseline 2026-12-01: commit `d60b664` — 118 tests green, ruff + mypy clean, benchmark 9/9 · 6/6 · 0/7.
+> Baseline 2026-12-02: B1 landed — 161 tests green, ruff + mypy clean,
+> benchmark 9/9 · 6/6 · 0/7 (labs still put payloads only in `content[].text` / `description`).
 >
 > **Rule: the code wins.** This file is a map, not the territory. Anything marked
 > *(verify)* changes often — check it before relying on it. If this file and the code
@@ -41,7 +42,7 @@ deps: `fastmcp>=3.4,<4`, `mcp>=1.29,<2`, `pyyaml>=6`.
 ```
 agentshield/          the product (only this + tests/ are linted/type-checked)
   cli.py              argparse: run --mode --policy --trace --mask-secrets -- <cmd>
-  proxy/proxy.py      the heart (~660 lines): pumps + semantic layer + enforcement
+  proxy/proxy.py      the heart (~940 lines): pumps + semantic layer + enforcement
   detection/          rules.py (12 regexes) · scanner.py (scan()) · stego.py · decoders.py
   policy/policy.py    strict YAML loader/validator (v1 schema)
   redaction/patterns.py  secret patterns + span masking
@@ -81,9 +82,19 @@ Deep dives when needed: `docs/ARCHITECTURE.md` (how it works), `docs/THREAT_MODE
   Masking ≠ blocking.
 - **Modes:** `passthrough` (trace only, zero added work) · `monitor` (verdicts recorded,
   **bytes never modified in either direction** — absolute promise) · `enforce`
-  (BLOCK → synthetic `isError:true` tool error naming the rules, payload withheld;
-  REDACT/secrets → `[REDACTED]` spans in `content[].text`; `structuredContent` mirror is
-  rewritten if it equals the original text, else dropped — fail-closed).
+  (BLOCK → synthetic `isError:true` tool error naming the rules, payload withheld — an
+  `error` frame becomes a synthetic JSON-RPC error, code −32603, same shape; REDACT/secrets
+  → `[REDACTED]` spans in the field where they occur; `structuredContent` is kept and
+  masked, never dropped).
+- **B1 result coverage (Dec 2, owner decisions D1–D5):** `_payload_leaves` walks every
+  string VALUE of `result`/`error` (NOT keys, NOT the envelope, NOT image/audio `data`);
+  identical strings are scanned once but masked in every occurrence; `where` (field path)
+  is set only on hits outside `content[].text` (content hits keep the 5-key shape); a
+  repeated string adds `also_in` (the other addresses, capped) so the record never hides
+  a multi-location finding. A
+  payload over the 100 k scan budget is never an ALLOW: HIGH `scan-budget-exceeded` →
+  monitor records BLOCK, enforce withholds (fail closed). A tool DESCRIPTION over the
+  budget is still flag-only — deferred to B2 (owner decision); request-side args: deferred.
 - **Policy (request-side, C2S):** `tools.allow` (allowlist) / `tools.deny` (deny wins) /
   `args` regex rules over JSON-encoded arguments. Only BLOCK drops a request in enforce;
   REDACT on a request = recorded + forwarded (args are never rewritten). Invalid policy →
@@ -128,9 +139,10 @@ Plus 6 monitor cases (M1–M6, payload forwarded untouched) and 7 clean controls
 must pass untouched). Each lab keeps a **clean control tool** — false positives matter as
 much as catches. Last run (Dec 1): 9/9 caught, 6/6 monitor, 0/7 FP; the overhead reads within
 run-to-run noise (+1.1 ms Nov 25, −1.1 ms Dec 1) — don't quote a precise figure. **Scope:**
-every lab puts its payload in `content[].text` or a tool `description`; the number says
-nothing about `structuredContent`, embedded resources, JSON-RPC `error`, batches or
-server-initiated messages (review groups B/C) until golden cases exist for them.
+every lab puts its payload in `content[].text` or a tool `description`. Since B1 (Dec 2) the
+proxy scans every string of a result, but the number still says nothing about
+`structuredContent`, embedded resources, JSON-RPC `error` (unit + review repro only — golden cases
+are the next session), batches or server-initiated messages (review groups B/C).
 
 ## 5. Commands
 
@@ -156,11 +168,15 @@ Run real servers isolated: `npx -y @modelcontextprotocol/server-filesystem --rea
 **Robustness — single source: `docs/REVIEW-2026-11-27.md` (external read-only review, 15 findings).**
 A1–A5 hang/DoS (S2C pump has no `finally: _shutdown()`; an unhashable `id`/`name` crashes a
 pump; `tool in _quarantined_tools` unguarded; unbounded lines/pending sets; recorder opens
-`"w"`) · B1–B2 scanner coverage gaps (only `content[].text` and tool `description` are
-scanned) · C1–C3 frame types forwarded unscanned (batches, unparseable lines, server-initiated
+`"w"`) · B2 scanner coverage gap (`tools/list` content-scans only `description`) · C1–C3
+frame types forwarded unscanned (batches, unparseable lines, server-initiated
 requests/notifications). **A1 + A2 + A3 FIXED 2026-12-01** (`finally: _shutdown()` in
 `_pump_s2c`; `_id_key()` for every id lookup; `is_quarantined` computed once behind the
-string guard; 11 of the 15 repro checks remain — B1, B2, C1–C3).
+string guard). **B1 FIXED 2026-12-02** (every string VALUE of `result`/`error`, D1–D5,
+`tests/test_proxy_result_fields.py`; lab 08 + golden cases are a SEPARATE session — the
+`labs/08_hidden_fields/` + `run_bench.py` edits in the tree are that session's draft, not
+part of the B1 commit; description-budget fail-closed → B2); 7 of the 15 repro checks
+remain — B2, C1–C3.
 Repro note: the A1 line counts lines received, so it only flips when A2 lands. New gap seen
 while fixing A1 (queue as **A1b**): the S2C pump records a frame only AFTER processing it, so
 the frame that trips the pump is missing from the trace. All 15 reproduced on the real repo

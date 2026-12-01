@@ -81,10 +81,14 @@ the pump can call it inline on every frame without a failure-mode branch.
    │                          │                                               │ tool runs
    │                          │◀──────────────────── response id=7 ───────────┤
    │                          │ _process_response:                            │
-   │                          │   _result_text: content[].text joined by \n   │
+   │                          │   _payload_leaves: every string VALUE of    │
+   │                          │   result/error; distinct ones joined by \n  │
    │                          │   scan(): 3 passes (below) ──▶ Verdict        │
-   │                          │   BLOCK ─▶ synthetic tool error               │
-   │   ◀─ error / masked ─────│   REDACT─▶ apply_redactions (span math)       │
+   │                          │   BLOCK ─▶ synthetic tool error; an error   │
+   │                          │   frame ─▶ synthetic JSON-RPC error (same   │
+   │                          │   shape); over the scan budget = BLOCK     │
+   │   ◀─ error / masked ─────│   REDACT─▶ _mask_leaves: spans clipped to   │
+   │                          │             the field they sit in, masked     │
    │                          │ trace: raw=ORIGINAL, forwarded=what agent got │
 ```
 
@@ -97,6 +101,28 @@ dict id is therefore just "not a pending call" — forwarded and traced like any
 unknown id, never a crash (review A2).
 
 ## 5. The scan pipeline (detection/scanner.py)
+
+**What a result contributes to the scan** (review 2026-11-27, B1; owner decisions
+D1–D5, Dec 2): every string VALUE in the response payload — `result`, or `error` when
+the frame carries one — becomes a *leaf* with an address (`result.content[0].text`,
+`result.structuredContent.note`, `error.message`). JSON keys and the protocol envelope
+(`jsonrpc`/`id`/`method`) are not scanned (D1). An identical string is scanned once
+however many fields it sits in, while masking still reaches every occurrence. The
+distinct texts are joined with `\n` into ONE buffer, so the scanner, its caps and its
+three passes are unchanged. `where` (the address) is set only on hits found outside
+`content[].text` (D4): a content hit keeps the trace shape it always had. A string that
+sits in several places (the fastmcp mirror: `content[].text` + `structuredContent`) adds
+`also_in` = the other addresses (capped at 20 + `+N more`): de-duplication saves work, it
+never hides a location from the record. Enforce masks
+a span inside its leaf; `structuredContent` is scanned and masked like everything else
+— never dropped (D2). A payload over the 100 k-char budget is never allowed through
+(D3): it earns a HIGH `scan-budget-exceeded` finding, so monitor records BLOCK and
+forwards, enforce withholds the frame (a tool DESCRIPTION over the budget is still
+flag-only, `truncated` — deferred to B2). An error frame follows the same model and keeps
+its shape (D5): BLOCK → a synthetic JSON-RPC error (code −32603, same id, payload
+withheld); REDACT → masked in place, `code` and safe `data` kept. One exclusion, by
+part *type* and never by field name: `image`/`audio` parts' `data` is base64 bytes the
+agent renders, never reads.
 
 One `scan(text)` call, three passes over the same rule table, then secret findings:
 
@@ -132,8 +158,9 @@ payload re-delivery).
 | Event | passthrough | monitor | enforce |
 |---|---|---|---|
 | Any frame | forward untouched, trace only | forward untouched, verdicts traced | teeth (below) |
-| tools/call response BLOCK | — | verdict recorded | synthetic tool error; payload withheld |
-| REDACT / secret findings | — | reported only | spans → `[REDACTED]` in `content[].text` |
+| tools/call response BLOCK | — | verdict recorded | synthetic tool error; payload withheld. An `error` frame → synthetic JSON-RPC error (code −32603, same id) — the shape is kept |
+| REDACT / secret findings | — | reported only | spans → `[REDACTED]` in the field where they occur (text, structuredContent, resource, link, error) |
+| payload over the 100 k scan budget | — | BLOCK recorded under `scan-budget-exceeded`, forwarded | withheld like any BLOCK; the message says it is the budget, not an injection (tool descriptions: flag-only until B2) |
 | tools/call request policy violation | — | verdict recorded, forwarded | request dropped; synthetic error |
 | tools/list poisoned description (B1) | — | verdict + per-tool detail | description replaced by warning; tool stays listed |
 | tools/list redefined tool (B2) | — | redefinition flagged | description withheld + tool QUARANTINED (calls denied rest of session) |
@@ -197,7 +224,10 @@ relaxed by explicit choice. Wire traffic is never affected.
   gap: that pump processes a frame before recording it, so the tripping frame is
   not in the trace.
 - Detector: `scan()` is total — it cannot raise on input; a 100 k-char adversarial
-  result is truncated and flagged, not a crash.
+  result is truncated and flagged, not a crash. Since Dec 2 (D3) a truncated tools/call
+  response or error frame is never an ALLOW: monitor records `scan-budget-exceeded`,
+  enforce withholds the whole frame (fail closed). A tool DESCRIPTION over the budget is
+  still flag-only — that lands with B2.
 
 ## 10. Known limits (honest scoreboard)
 

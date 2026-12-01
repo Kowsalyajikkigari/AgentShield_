@@ -36,7 +36,7 @@ is not a claim we ever make; "blocked X of Y at the boundary" is.
 | # | Attack | How it works | Status |
 |---|---|---|---|
 | A1 | **Direct prompt injection** (OWASP LLM01) | attacker types the hijack at the agent directly | 🚫 upstream of our boundary (we see only tool traffic) |
-| A2 | **Indirect injection via tool results** | poisoned tool output carries instructions — Lab 01's class (Slack AI, Antigravity incidents) | ✅ M2 rules + monitor; **M3 enforce: BLOCKED result replaced with tool error (never reaches agent)** |
+| A2 | **Indirect injection via tool results** | poisoned tool output carries instructions — Lab 01's class (Slack AI, Antigravity incidents); the payload hides just as well in `structuredContent`, an embedded resource, a `resource_link` or a JSON-RPC `error` | ✅ M2 rules + monitor; **M3 enforce: BLOCKED result replaced with tool error (never reaches agent)**; **M8 (Dec 2, review B1): every string VALUE of the payload is scanned** — one buffer, same engine, masked in place; an error frame keeps its shape (unit-tested + review repro; golden cases next session) |
 | A3a | **ASCII smuggling** | payload encoded in Unicode tag chars (U+E0000) — invisible to humans, readable by LLMs (Apple Intelligence 2025 bug) | ✅ `stego.py` decoder + high-severity hit |
 | A3b | **Zero-width / bidi / BOM hidden text** | invisible chars carry data or reorder text (Trojan Source, CVE-2021-42574) | ✅ `invisible-unicode` rule |
 | A3c | **Homoglyph keyword evasion** | Cyrillic `і` in "іgnore" — eye reads it, ASCII regex doesn't | ✅ `homoglyph-mix` rule |
