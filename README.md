@@ -25,7 +25,7 @@ Real incidents: Google Antigravity, Slack AI exfiltration attacks (2025). Real r
 | 3 | **Control** — YAML policies: which tools/args are allowed per agent | ✅ `--policy policy.yaml`, request-side BLOCK |
 | 4 | **Redact** — strip API keys/secrets from tool outputs in transit | ✅ AWS/GitHub/JWT/Bearer patterns, results + descriptions |
 | 5 | **Record** — full trace of every call; audit any session | ✅ JSONL traces: original bytes + verdicts + forwarded rewrites |
-| 6 | **Benchmark** — attack suite of malicious MCP servers; measured defense rate | ✅ 7 labs, 22 golden cases: **9/9 caught, 0 FP, ~2 ms** |
+| 6 | **Benchmark** — attack suite of malicious MCP servers; measured defense rate | ✅ 8 labs, 27 golden cases (trace-checked): **11/12 caught, 0/8 FP** — E4 open, see scope note |
 
 Also defended: **tool-description poisoning** (B1 — `tools/list` scanned with the same engine) and the **rug-pull** (B2 — mid-session tool redefinitions are fingerprinted, withheld, and quarantined).
 
@@ -66,7 +66,7 @@ python test_client.py      # no LLM / API key needed — raw MCP over stdio
 
 ```bash
 python demo/run_demo.py            # 3-scenario scripted demo + metrics
-python benchmarks/run_bench.py     # 22 golden cases: 9/9 caught, 0 FP, ~2 ms
+python benchmarks/run_bench.py     # 27 golden cases, trace-checked: 11/12 caught, 0/8 FP (E4 open)
 ```
 
 You'll watch a "normal" weather tool deliver a hidden instruction to the agent side — the attack AgentShield exists to stop — and then watch it get blocked, masked, and recorded.
@@ -95,19 +95,28 @@ you're cautious (verdicts, no blocking), then flip to `enforce`.
 
 | Metric | Result |
 |---|---|
-| Lab attacks caught (enforce) | **9 / 9** |
-| Attacks flagged & forwarded (monitor) | 6 / 6 |
-| False positives on clean tools | **0 / 7** |
+| Lab attacks caught (enforce) | **11 / 12** (E4 open — see scope note) |
+| Attacks flagged & forwarded (monitor) | 7 / 7 (verdict read from the trace) |
+| False positives on clean tools | **0 / 8** |
+| Clean probes whose every agent-readable string was scanned | 8 / 8 |
 | Median added latency | ~1–2 ms (min of interleaved cycles; machine-dependent) |
 
-Run it yourself: `python benchmarks/run_bench.py` → `benchmarks/report.json`.
+Run it yourself: `python benchmarks/run_bench.py` → `benchmarks/report.json` (exit 1 while E4 is open).
 
-**Scope of these numbers:** every lab delivers its payload through `content[].text` or a
-tool `description`. Since Dec 2 (review B1) the proxy scans every string VALUE of a result —
-`structuredContent`, embedded resources, `resource_link` fields, JSON-RPC `error` text too —
-but no lab puts its payload there yet, so those paths are covered by unit tests + the review
-repro only, not by this number. Batch arrays and server-initiated messages are still being
-hardened (`docs/REVIEW-2026-11-27.md`, groups B/C).
+**Scope of these numbers:** 27 golden cases, not 27 attacks — 9 attacks, plus ONE A2 payload
+placed in three of the four review-B1 locations (lab 08: `structuredContent`, embedded
+resource text, `resource_link` description, each behind an honest text part), plus their monitor
+and clean twins. Every case is judged on what the agent can actually read (every content block
++ `structuredContent`, mask tokens and invisible characters removed, tag characters decoded)
+and on the proxy's own trace; the same script run against the pre-B1 tree reads 8/12 · 6/7 ·
+0/8. Still NOT a golden case: a JSON-RPC `error` frame (review B1d — unit tests + review repro
+only), `resource_link` name/title, a secret or REDACT payload in a hidden field. **E4 is
+open:** the `invisible-unicode` rule masks one character at a time, so the zero-width
+instruction stays readable between `[REDACTED]` tokens and the 20-hit cap leaves its tail
+untouched; it had counted as "caught" since M5 because the criterion was only "`[REDACTED]`
+present". Batch arrays and server-initiated messages are still being hardened
+(`docs/REVIEW-2026-11-27.md`, groups B/C). None of this is comprehensive injection detection —
+the claim is "blocked X of Y lab attacks at this boundary".
 
 ## ⚠️ Limitations (read before deploying)
 

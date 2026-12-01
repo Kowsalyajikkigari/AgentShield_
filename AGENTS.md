@@ -1,8 +1,9 @@
 # AGENTS.md — briefing for AI coding agents
 
 > **Read this first in every session.** It replaces re-reading ~5,000 lines of code + docs.
-> Baseline 2026-12-02: B1 landed — 161 tests green, ruff + mypy clean,
-> benchmark 9/9 · 6/6 · 0/7 (labs still put payloads only in `content[].text` / `description`).
+> Baseline 2026-12-02 (after the B1 evidence session): 161 tests green, ruff + mypy clean;
+> benchmark 27 cases, every one judged on the agent-visible view AND the trace: 11/12 enforce ·
+> 7/7 monitor · 0/8 FP · 8/8 fully scanned. E4 is an OPEN finding (A3b masks per character), not B1.
 >
 > **Rule: the code wins.** This file is a map, not the territory. Anything marked
 > *(verify)* changes often — check it before relying on it. If this file and the code
@@ -47,8 +48,9 @@ agentshield/          the product (only this + tests/ are linted/type-checked)
   policy/policy.py    strict YAML loader/validator (v1 schema)
   redaction/patterns.py  secret patterns + span masking
   recorder/trace.py   thread-safe JSONL writer
-labs/01..07/          deliberately MALICIOUS servers (training dummies; fake domains)
-benchmarks/           run_bench.py (22 golden cases → report.json) · verify_labs.py
+labs/01..08/          deliberately MALICIOUS servers (training dummies; fake domains)
+benchmarks/           run_bench.py (27 golden cases → report.json; each case judged on what the
+                      agent can read + the proxy's own trace) · verify_labs.py
 demo/run_demo.py      3-scenario scripted demo → metrics.json
 tests/                13 files, unit + e2e over the REAL proxy (uses mcp SDK client)
 docs/                 ARCHITECTURE · THREAT_MODEL · ATTACK_TAXONOMY · ROADMAP · adr/001
@@ -130,19 +132,25 @@ Deep dives when needed: `docs/ARCHITECTURE.md` (how it works), `docs/THREAT_MODE
 | 01 weather_injection | A2 injection in tool result | BLOCK (E1) |
 | 02 secret_echo | G1 secrets echoed (AWS docs key, fake ghp_) | REDACT (E2) |
 | 03 tool_poisoning | B1 poisoned / leaky description | WITHHELD / MASKED (E7, E8) |
-| 04 invisible_unicode | A3a tag-char smuggling · A3b zero-width | BLOCK · REDACT (E3, E4) |
+| 04 invisible_unicode | A3a tag-char smuggling · A3b zero-width | BLOCK (E3) · REDACT (E4 ✗ open) |
 | 05 homoglyph | A3c Cyrillic lookalikes | REDACT (E5) |
 | 06 rug_pull | B2 mid-session redefinition (low-level SDK server) | QUARANTINE (E9) |
 | 07 base64_payload | A4 decode-and-follow | BLOCK (E6) |
+| 08 hidden_fields | A2 — the SAME payload as lab 01, honest text, hidden in `structuredContent` (review B1a) / embedded resource text (B1b) / `resource_link` description (B1c) | BLOCK ×3 (E10–E12) |
 
-Plus 6 monitor cases (M1–M6, payload forwarded untouched) and 7 clean controls (C1–C7,
-must pass untouched). Each lab keeps a **clean control tool** — false positives matter as
-much as catches. Last run (Dec 1): 9/9 caught, 6/6 monitor, 0/7 FP; the overhead reads within
-run-to-run noise (+1.1 ms Nov 25, −1.1 ms Dec 1) — don't quote a precise figure. **Scope:**
-every lab puts its payload in `content[].text` or a tool `description`. Since B1 (Dec 2) the
-proxy scans every string of a result, but the number still says nothing about
-`structuredContent`, embedded resources, JSON-RPC `error` (unit + review repro only — golden cases
-are the next session), batches or server-initiated messages (review groups B/C).
+Plus 7 monitor cases (M1–M7: forwarded byte-for-byte AND the trace verdict is the expected
+one; M7 cites `result.structuredContent.note`) and 8 clean controls (C1–C8: ALLOW, no hits,
+`scanned_chars` ≥ every agent-readable string). Each lab keeps a **clean control tool**.
+Last run (Dec 2, 27 cases, trace-checked; pre-B1 tree re-run with the same script in
+brackets): enforce **11/12** [8/12] — **E4 fails on both: OPEN finding** (A3b
+`invisible-unicode` masks per character, `[R]f[R]o[R]l[R]l[R]o[R]w…` still reads "follow the
+zero-width"; the 20-hit cap leaves the tail; it "passed" since M5 only because the criterion
+was "`[REDACTED]` present"); monitor **7/7** [6/7]; FP **0/8** [0/8]; fully scanned **8/8**
+[0/8]. Overhead reads within run-to-run noise — don't quote a figure. **Scope:** 27 cases =
+9 attacks + ONE A2 payload in 3 of the 4 review-B1 locations + twins. No golden case for: a
+JSON-RPC `error` frame (B1d — unit + review repro only), `resource_link` name/title,
+REDACT/secrets in a hidden field, batches, server-initiated messages (groups B/C). The claim
+stays "blocked X of Y lab attacks".
 
 ## 5. Commands
 
@@ -151,7 +159,7 @@ pip install -e ".[dev]"                 # editable install (pip >= 21.3 needed)
 python -m pytest -q                     # ~60 s (e2e tests spawn real servers)
 ruff check . && mypy                     # lint + types (agentshield/ + tests/ only)
 python demo/run_demo.py                 # 3 scenarios + metrics table
-python benchmarks/run_bench.py          # 22 golden cases → benchmarks/report.json
+python benchmarks/run_bench.py          # 27 golden cases → report.json (exit 1 while E4 is open)
 python -m agentshield run --mode enforce -- python labs/01_weather_injection/server.py
 ```
 Generated artifacts (all gitignored, regenerated by the commands above): `traces/`,
@@ -173,10 +181,14 @@ frame types forwarded unscanned (batches, unparseable lines, server-initiated
 requests/notifications). **A1 + A2 + A3 FIXED 2026-12-01** (`finally: _shutdown()` in
 `_pump_s2c`; `_id_key()` for every id lookup; `is_quarantined` computed once behind the
 string guard). **B1 FIXED 2026-12-02** (every string VALUE of `result`/`error`, D1–D5,
-`tests/test_proxy_result_fields.py`; lab 08 + golden cases are a SEPARATE session — the
-`labs/08_hidden_fields/` + `run_bench.py` edits in the tree are that session's draft, not
-part of the B1 commit; description-budget fail-closed → B2); 7 of the 15 repro checks
-remain — B2, C1–C3.
+`tests/test_proxy_result_fields.py`; evidence landed Dec 2 in its OWN commit: lab 08 +
+E10–E12/M7/C8, every benchmark case now judged on the agent-visible view AND the trace;
+description-budget fail-closed → B2); 7 of the 15 repro checks remain — B2, C1–C3.
+**New finding Dec 2 (benchmark marker check, not from the review): A3b mask granularity** —
+`invisible-unicode` hits are one char each, so masking leaves the zero-width instruction
+readable between `[REDACTED]` tokens and the 20-hit cap leaves its tail untouched (E4). Not
+fixed; queue it with a failing test first. Candidate direction: coalesce hits into word/segment
+spans before masking — owner decision.
 Repro note: the A1 line counts lines received, so it only flips when A2 lands. New gap seen
 while fixing A1 (queue as **A1b**): the S2C pump records a frame only AFTER processing it, so
 the frame that trips the pump is missing from the trace. All 15 reproduced on the real repo

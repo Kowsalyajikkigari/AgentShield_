@@ -36,7 +36,7 @@ is not a claim we ever make; "blocked X of Y at the boundary" is.
 | # | Attack | How it works | Status |
 |---|---|---|---|
 | A1 | **Direct prompt injection** (OWASP LLM01) | attacker types the hijack at the agent directly | 🚫 upstream of our boundary (we see only tool traffic) |
-| A2 | **Indirect injection via tool results** | poisoned tool output carries instructions — Lab 01's class (Slack AI, Antigravity incidents); the payload hides just as well in `structuredContent`, an embedded resource, a `resource_link` or a JSON-RPC `error` | ✅ M2 rules + monitor; **M3 enforce: BLOCKED result replaced with tool error (never reaches agent)**; **M8 (Dec 2, review B1): every string VALUE of the payload is scanned** — one buffer, same engine, masked in place; an error frame keeps its shape (unit-tested + review repro; golden cases next session) |
+| A2 | **Indirect injection via tool results** | poisoned tool output carries instructions — Lab 01's class (Slack AI, Antigravity incidents); the payload hides just as well in `structuredContent`, an embedded resource, a `resource_link` or a JSON-RPC `error` | ✅ M2 rules + monitor; **M3 enforce: BLOCKED result replaced with tool error (never reaches agent)**; **M8 (Dec 2, review B1): every string VALUE of the payload is scanned** — one buffer, same engine, masked in place; an error frame keeps its shape (unit-tested + review repro + golden cases E10–E12/M7 over the real transport for `structuredContent`, embedded resource text and `resource_link` description — the same A2 payload in 3 of the 4 locations; a JSON-RPC `error` frame is unit + repro evidence only) |
 | A3a | **ASCII smuggling** | payload encoded in Unicode tag chars (U+E0000) — invisible to humans, readable by LLMs (Apple Intelligence 2025 bug) | ✅ `stego.py` decoder + high-severity hit |
 | A3b | **Zero-width / bidi / BOM hidden text** | invisible chars carry data or reorder text (Trojan Source, CVE-2021-42574) | ✅ `invisible-unicode` rule |
 | A3c | **Homoglyph keyword evasion** | Cyrillic `і` in "іgnore" — eye reads it, ASCII regex doesn't | ✅ `homoglyph-mix` rule |
@@ -110,7 +110,7 @@ is not a claim we ever make; "blocked X of Y at the boundary" is.
 | Gemini calendar-invite → smart-home control | A5 multimodal |
 | Trojan Source (CVE-2021-42574) | A3b bidi attacks |
 
-## 9. What this feeds → M5 benchmark: 7 malicious lab servers (ALL BUILT, Nov 22)
+## 9. What this feeds → M5 benchmark: 8 malicious lab servers (7 built Nov 22; lab 08 added Dec 2 as review-B1 evidence)
 
 1. **weather-injection** (Lab 01) → A2
 2. **invisible-unicode server** (Lab 04) → A3a/b (tag-char smuggling + zero-width)
@@ -119,8 +119,11 @@ is not a claim we ever make; "blocked X of Y at the boundary" is.
 5. **rug-pull server** (Lab 06) → B2 — low-level MCP SDK server; flips a tool mid-session + sends `tools/list_changed`; caught by fingerprints + quarantine (M5)
 6. **secret-echo server** (Lab 02) → G1 (clean-looking results leaking API keys → redaction)
 7. **base64-encoded server** (Lab 07) → A4 (decode-and-follow payload; defended by the decoded pass, M5)
+8. **hidden-fields server** (Lab 08) → A2 in the OTHER strings of a result (review B1): the same payload as lab 01 behind an honest text part — `structuredContent`, embedded resource text, `resource_link` description; one payload, three locations, NOT three attacks
 
-→ benchmark result (first run, Nov 22): **9/9 attacks caught in enforce, 6/6 flagged-and-forwarded in monitor, 0/7 false positives, ~1–2 ms overhead** (sampling hardened in M8: interleaved cycles + min-of-medians) (`benchmarks/run_bench.py` → report.json)
+→ benchmark result (first run, Nov 22): **9/9 attacks caught in enforce, 6/6 flagged-and-forwarded in monitor, 0/7 false positives, ~1–2 ms overhead** (sampling hardened in M8: interleaved cycles + min-of-medians) — kept as history; measured on `content[0].text` with "verdict recorded" assumed, never read (`benchmarks/run_bench.py` → report.json)
+
+→ benchmark result (Dec 2, 27 cases, every case judged on the agent-visible response AND the trace): **11/12 enforce, 7/7 monitor, 0/8 false positives, 8/8 clean probes fully scanned** — the one miss is E4 (A3b: `invisible-unicode` masks one character at a time, so the zero-width instruction stays readable between the masks; open). Same script on the pre-B1 tree: 8/12 · 6/7 · 0/8 · 0/8. A JSON-RPC `error` frame has no golden case (unit + review repro only)
 
 ## 10. Coverage summary (the honest scoreboard — updated after M8, Nov 25)
 

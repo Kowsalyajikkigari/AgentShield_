@@ -84,8 +84,8 @@ The benchmark numbers quoted are reproducible via `python benchmarks/run_bench.p
   only what exists; blog / publishing / mock interview are post-release tasks.
   README + `PROJECT_SUMMARY.md` now state the benchmark's scope (payloads in
   `content[].text` / tool `description` only). Dec 2: the proxy now scans every
-  string of a result (review B1, below) but no lab puts its payload there yet —
-  the README scope note says so until the golden cases exist (next session)
+  string of a result (review B1, below) — the golden cases for those fields landed
+  the same day in a separate evidence commit (see Fixed, "B1 evidence session")
 
 ### Fixed
 - proxy: the server→agent pump now ends in `finally: _shutdown()` (review A1,
@@ -169,9 +169,40 @@ The benchmark numbers quoted are reproducible via `python benchmarks/run_bench.p
   explicit in monitor, image exclusion, hostile depth, monitor
   byte-identity, clean control, e2e over the real proxy) and
   `tests/test_redaction.py` (`mask_spans`). Review repro: B1a–d now "not
-  reproduced" (7 of 15 remain: B2, C1–C3). Golden cases for the other
-  fields are the NEXT session — the benchmark number still covers
-  `content[].text` / `description` payloads only.
+  reproduced" (7 of 15 remain: B2, C1–C3). Golden cases for the other fields:
+  landed the same day in a separate evidence commit — next bullet. The 9/9 · 6/6 ·
+  0/7 quoted above was the number at the time (22 cases, `content[0].text`-only
+  criteria) and is kept as history.
+- **B1 evidence session (Dec 2, own commit — the B1 fix itself is untouched):**
+  `labs/08_hidden_fields/` — honest `content[0].text`, the SAME A2 payload hidden in
+  `structuredContent` (review B1a), an embedded resource's text (B1b) and a
+  `resource_link` description (B1c), plus a clean control carrying clean data in all
+  four field types (FastMCP echoes a plain dict return into the text part, so the lab
+  builds `ToolResult`s explicitly to keep the text honest). `run_bench.py` 22 → 27
+  golden cases (E10–E12, M7, C8), and EVERY case is now judged on **what the agent can
+  read** (`_agent_view`: every content block + `structuredContent`; mask tokens and
+  invisible chars removed, tag chars decoded — a marker surviving BETWEEN
+  per-character masks is found) and on **the proxy's own trace** (`_call_record`,
+  correlated by request id, selected by frame shape because lab 03's `tools/list` is
+  verdict-recorded too): BLOCK must have replaced the frame (content + isError only),
+  REDACT masked in place; monitor needs the recorded verdict (M7: BLOCK, every hit
+  `where=result.structuredContent.note`) and byte-identity; clean needs ALLOW with
+  `scanned_chars` ≥ every distinct agent-readable string. Measured — post-B1
+  **11/12 · 7/7 · 0/8 · 8/8 fully scanned**; the SAME script on the pre-B1 tree
+  (`c62fc78`) **8/12 · 6/7 · 0/8 · 0/8**: E10–E12 PASSTHROUGH with the payload readable,
+  M7's trace verdict ALLOW, C8 scanned 62 of ≥335 chars (C1–C7 missed only the `type`
+  tag). Pre-B1 those frames were recorded as **ALLOW**, computed from the honest text
+  alone — not "no verdict". **New finding, not from the review — E4 (A3b):** the
+  `invisible-unicode` rule emits one hit per zero-width char, so masking yields
+  `[REDACTED]f[REDACTED]o[REDACTED]l…` ("follow the zero-width" still reads) and the
+  20-hit cap leaves the tail untouched; it had counted as caught since M5 only because
+  the criterion was "`[REDACTED]` present". Open — failing test first when queued. The
+  benchmark therefore exits 1 until E4 is fixed; that is intentional (owner decision:
+  a miss stays visible in the exit code, never labelled a known gap).
+  Not covered by any golden case: a JSON-RPC `error` frame (B1d — unit + review repro
+  only), `resource_link` name/title, REDACT/secrets in a hidden field. Docs synced:
+  AGENTS, README, THREAT_MODEL, ROADMAP, ATTACK_TAXONOMY, PROJECT_SUMMARY,
+  INTERVIEW_PREP.
 - detection: `exfil-verb-to-url` false positive — the rule fired on the verb
   ALONE, so ordinary tool text ("Copy this link to invite your team: https://…",
   "Upload your CSV to https://…", "Export … https://…") was BLOCKed at high

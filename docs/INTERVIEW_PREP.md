@@ -36,9 +36,13 @@ which tools/arguments are allowed), **redact** (mask API keys/secrets in
 transit), **record** (full JSONL trace of everything, original bytes kept).
 
 ### The numbers (evidence over claims)
-7 deliberately-malicious lab servers, 22 golden test cases:
-**9/9 attacks blocked, 0/7 false positives, ~1 ms median overhead.**
-109 automated tests, CI on Windows + Linux, Python 3.10–3.12.
+8 deliberately-malicious lab servers, 27 golden cases — each judged on what the agent
+can actually read AND on the proxy's own trace: **11/12 attacks caught in enforce,
+7/7 flagged-and-forwarded in monitor, 0/8 false positives, ~1–2 ms median overhead.**
+The one miss is open, and I say so: zero-width text is masked one character at a
+time, so the instruction stays readable between the masks. 27 cases are 9 attacks plus
+ONE payload placed in three hidden fields — not 27 attacks. 161 automated tests, CI on
+Windows + Linux, Python 3.10–3.12.
 
 ---
 

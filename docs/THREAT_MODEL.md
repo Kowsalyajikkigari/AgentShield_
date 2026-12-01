@@ -61,9 +61,9 @@ except where the Proof column says otherwise.
 | Class (taxonomy) | Mechanism | Proof |
 |---|---|---|
 | A2 indirect injection in results | rules-v1 → enforce BLOCK = synthetic tool error, payload withheld | E1, M1 |
-| A2 in the *other* strings of a result (`structuredContent`, embedded resource text, `resource_link` fields, JSON-RPC `error`) | every string VALUE of the payload is a scanned leaf (one buffer, same engine); masked in place; an error frame keeps its shape (Dec 2, D1–D5) | unit (`tests/test_proxy_result_fields.py`) + review repro — golden cases pending (next session) |
+| A2 in the *other* strings of a result (`structuredContent`, embedded resource text, `resource_link` fields, JSON-RPC `error`) | every string VALUE of the payload is a scanned leaf (one buffer, same engine); masked in place; an error frame keeps its shape (Dec 2, D1–D5) | **E10–E12, M7** (lab 08, real transport: the same A2 payload behind an honest text part in `structuredContent`, an embedded resource, a `resource_link` description — 3 of the 4 locations) + unit (`tests/test_proxy_result_fields.py`) + review repro. A JSON-RPC `error` frame is unit + repro evidence ONLY — no golden case |
 | A3a ASCII smuggling (tag chars) | stego decoder → decoded text rescanned; channel itself = HIGH | E3, M3 |
-| A3b zero-width / bidi | `invisible-unicode` rule → masked | E4, M4 |
+| A3b zero-width / bidi | `invisible-unicode` rule → masked — **one character at a time: the instruction between the masks stays readable** (open finding, Dec 2) | E4 ✗ (marker still readable), M4 |
 | A3c homoglyph evasion | `homoglyph-mix` rule → masked | E5, M5 |
 | A3d ANSI escapes | `ansi-escape` rule | unit |
 | A4 encoded payloads (b64/hex) | decoders pass → decoded text rescanned | E6, M6 |
@@ -73,9 +73,13 @@ except where the Proof column says otherwise.
 | F1 excessive agency | policy.yaml tool allow/deny + arg rules, request-side BLOCK | e2e |
 | G1 secrets in transit | redaction patterns → `[REDACTED]`, secrets never decide action | E2, M2 |
 
-Measured posture: **9/9 enforce attacks caught, 6/6 flagged-and-forwarded in
-monitor, 0/7 false positives** — against *our deliberately malicious lab suite*,
-not the universe of attacks. The claim stays "blocked X of Y".
+Measured posture (Dec 2, 27 golden cases, every case judged on the agent-visible response
+AND the proxy's trace): **11/12 enforce attacks caught, 7/7 flagged-and-forwarded in
+monitor with the verdict on record, 0/8 false positives, 8/8 clean probes fully scanned** —
+against *our deliberately malicious lab suite*, not the universe of attacks. The one miss
+is E4 (A3b, above). The earlier **9/9 · 6/6 · 0/7** (Dec 1, 22 cases) was measured with
+weaker criteria — `content[0].text` only, "verdict recorded" assumed rather than read — and
+is kept as history, not as the current number. The claim stays "blocked X of Y".
 
 ## 6. STRIDE over our boundary (interview view)
 
