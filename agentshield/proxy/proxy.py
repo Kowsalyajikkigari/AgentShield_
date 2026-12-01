@@ -360,10 +360,13 @@ class Proxy:
             params = {}
         tool = params.get("name")
         arguments = params.get("arguments")
+        # Quarantine membership only means something for a string name — and a
+        # list/dict name must never reach the set lookup (review A3).
+        is_quarantined = isinstance(tool, str) and tool in self._quarantined_tools
 
         hits: list = []
         if isinstance(tool, str):
-            if tool in self._quarantined_tools:
+            if is_quarantined:
                 # B2: a tool REDEFINED mid-session is quarantined in
                 # enforce mode — nothing answering under that name now is
                 # what the user approved at listing time.
@@ -390,20 +393,16 @@ class Proxy:
 
         blocked = self.mode == "enforce" and action == "BLOCK"
         if blocked:
-            verdict["enforced"] = (
-                "quarantined" if self._quarantined_tools and tool in self._quarantined_tools
-                else "blocked-request"
-            )
+            verdict["enforced"] = "quarantined" if is_quarantined else "blocked-request"
         rules = ", ".join(dict.fromkeys(h["rule"] for h in verdict["hits"])) or "-"
         print(
             f"[agentshield] request id={rid} tool={tool!r} action={action} "
             f"mode={self.mode} enforced={verdict.get('enforced', '-')} rules={rules}",
             file=sys.stderr,
         )
-        return verdict, (_synthetic_block(rid, verdict["hits"], reason=(
-            "quarantine" if self._quarantined_tools and tool in self._quarantined_tools
-            else "request"
-        )) if blocked else None)
+        return verdict, (_synthetic_block(
+            rid, verdict["hits"], reason="quarantine" if is_quarantined else "request"
+        ) if blocked else None)
 
     def _note_tool_call(self, line: str) -> None:
         """Remember tools/call AND tools/list request ids for response scans.

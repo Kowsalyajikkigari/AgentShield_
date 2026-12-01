@@ -158,8 +158,9 @@ A1–A5 hang/DoS (S2C pump has no `finally: _shutdown()`; an unhashable `id`/`na
 pump; `tool in _quarantined_tools` unguarded; unbounded lines/pending sets; recorder opens
 `"w"`) · B1–B2 scanner coverage gaps (only `content[].text` and tool `description` are
 scanned) · C1–C3 frame types forwarded unscanned (batches, unparseable lines, server-initiated
-requests/notifications). **A1 + A2 FIXED 2026-12-01** (`finally: _shutdown()` in `_pump_s2c`;
-`_id_key()` for every id lookup; 12 of the 15 repro checks remain).
+requests/notifications). **A1 + A2 + A3 FIXED 2026-12-01** (`finally: _shutdown()` in
+`_pump_s2c`; `_id_key()` for every id lookup; `is_quarantined` computed once behind the
+string guard; 11 of the 15 repro checks remain — B1, B2, C1–C3).
 Repro note: the A1 line counts lines received, so it only flips when A2 lands. New gap seen
 while fixing A1 (queue as **A1b**): the S2C pump records a frame only AFTER processing it, so
 the frame that trips the pump is missing from the trace. All 15 reproduced on the real repo

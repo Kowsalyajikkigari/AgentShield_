@@ -105,6 +105,17 @@ The benchmark numbers quoted are reproducible via `python benchmarks/run_bench.p
   still tracked and scanned. Tests: `tests/test_proxy_malformed_e2e.py`
   (in-process ×3; e2e: bad-id frame then the valid response — the response
   reaches the agent); repro helpers now track through the real `_note_tool_call`
+- proxy: `_inspect_request` computes `is_quarantined = isinstance(tool, str) and
+  tool in self._quarantined_tools` once and reuses it in all three places (review
+  A3). Before, two later `tool in self._quarantined_tools` lookups sat outside the
+  string guard, so a `tools/call` with a list/dict `name` raised `TypeError` — but
+  only under three conditions together: enforce mode, a tool already quarantined
+  (B2), and an argument-rule BLOCK (which is what carried execution to those lines).
+  Now such a call is simply "not the quarantined tool": blocked by the arg rule
+  with the normal `blocked-request` label, and the session survives. Tests:
+  `tests/test_proxy_malformed_e2e.py` (in-process ×3, a string-name guard for the
+  `quarantined` label, and e2e with a real B2 quarantine followed by the malformed
+  call and a healthy follow-up call)
 - detection: `exfil-verb-to-url` false positive — the rule fired on the verb
   ALONE, so ordinary tool text ("Copy this link to invite your team: https://…",
   "Upload your CSV to https://…", "Export … https://…") was BLOCKed at high

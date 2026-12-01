@@ -151,7 +151,9 @@ Every `tools/list` response is fingerprinted per tool:
 `sha256( canonical-json{description, inputSchema, outputSchema} )`. A fingerprint
 **change** mid-session is the rug-pull: the user approved the original tool, not
 this one → high-severity `tool-redefinition` hit → (enforce) description withheld
-+ name added to `_quarantined_tools` → later calls to it are blocked request-side.
++ name added to `_quarantined_tools` → later calls to it are blocked request-side
+  (membership is tested only for string names — a non-string `name` is never
+  "the quarantined tool" and never reaches the set lookup; review A3).
 Fingerprint comparison is unconditional after a `tools/list_changed`
 notification, so a redefinition cannot hide behind an unseen event.
 
