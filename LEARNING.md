@@ -104,3 +104,46 @@
   into a fail-closed outcome instead of a silent pass."
 - Tomorrow: the B1 evidence session (lab 08 + golden cases so the benchmark number covers
   the other fields), then B2 (`tools/list` fields + the description budget fail-closed).
+
+## Day 5 — Dec 2 (B1 evidence — lab 08 + a benchmark that reads the trace)
+- Built: `labs/08_hidden_fields/` — the lab-01 payload behind an honest text part, in
+  `structuredContent` (review B1a), an embedded resource's text (B1b) and a
+  `resource_link` description (B1c), plus a clean control with all four field types
+  clean (a plain dict return would have made FastMCP echo it into the text part, so the
+  lab builds `ToolResult`s explicitly). `run_bench.py` 22 → 27 golden cases (E10–E12,
+  M7, C8), and EVERY case is now judged on what the agent can read (every content block
+  + `structuredContent`, masks and invisible chars removed, tag chars decoded) and on
+  the proxy's own trace (`_call_record`, correlated by request id). Pre-B1 tree re-run
+  with the same script: 8/12 · 6/7 · 0/8 · 0/8 fully scanned; post-B1: 11/12 · 7/7 ·
+  0/8 · 8/8. Scope: 27 cases = 9 attacks + ONE payload in 3 of the 4 review-B1
+  locations; a JSON-RPC `error` frame, `resource_link` name/title and REDACT/secrets in
+  a hidden field have no golden case. The B1 fix commits were not touched; docs synced
+  in the same commit. The benchmark now exits 1 on purpose until E4 is fixed.
+- Learned (own words): "a monitor case that only checks whether the payload arrived
+  passes on both sides of the fix — the evidence was in the trace I never read."
+  Before B1 the hidden-field frames were not silent: the trace said ALLOW, computed
+  from the honest text alone, while the payload sat in another field. And the old E4
+  "pass" was a proxy ("`[REDACTED]` is present somewhere") standing in for the real
+  question ("can the agent still read the instruction?"). I chose to keep E4 red
+  rather than label it a known gap: a miss stays visible in the exit code until it is
+  fixed properly, in its own session, failing test first.
+- Learned (wording accepted from Pi's Dec 2 explanation — retell it in your own words
+  before relying on it): what an agent can read is every string VALUE in the result,
+  not the field the spec calls text; keys are addresses, never text (D1), so a payload
+  in a key passes and that is a recorded residual (R-7). The benchmark's marker check
+  searches what survives after `[REDACTED]` tokens and invisible characters are removed
+  and tag characters are decoded — so the `invisible-unicode` rule's one-hit-per-character
+  masks (`[R]f[R]o[R]l[R]l[R]o[R]w…`) still spell "follow the zero-width", and the 20-hit
+  cap leaves the tail untouched: a new finding (A3b mask granularity), not from the
+  review, found by measuring the right thing.
+- Confused me:
+- Interview answer I can now give: (Pi's draft — make it yours) "Our benchmark judged
+  each attack on `content[0].text` and assumed the monitor verdict existed. The same
+  payload in `structuredContent` passed with an ALLOW on record. Now every case is
+  judged on everything the agent receives and on the proxy's trace — and the first
+  thing the honest check found was a weakness in a case that had been 'passing' for a
+  week."
+- Tomorrow: queue A3b mask granularity (failing test first: coalesce `invisible-unicode`
+  hits into word spans before masking), then B2 (`tools/list` fields + the description
+  budget fail-closed). Decide on extra golden cases: B1d error frame (needs a low-level
+  server), `resource_link` name/title, REDACT in a hidden field.
