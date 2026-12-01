@@ -147,3 +147,48 @@
   hits into word spans before masking), then B2 (`tools/list` fields + the description
   budget fail-closed). Decide on extra golden cases: B1d error frame (needs a low-level
   server), `resource_link` name/title, REDACT in a hidden field.
+
+## Day 6 — Dec 2 (A3b — invisible-Unicode redaction granularity, the E4 finding)
+- Built: the fix for the finding the benchmark's marker check exposed. The
+  `invisible-unicode` rule matches one character at a time; masking each hit one
+  character at a time left every letter of "follow the zero-width text" standing
+  between two `[REDACTED]` tokens, and the per-rule cap (20) ran out on single
+  characters, so "h text" was not masked at all. Now `scanner._segments`
+  (rule-specific via `SEGMENT_RULES` — no other rule, cap, severity or masking
+  change) merges consecutive matches inside the same whitespace-bounded run into
+  ONE hit from the first to the last invisible character. 12 regression tests
+  written FIRST (8 red on the old tree, 4 controls green): E4 unreadable after
+  redaction; every invisible character of a segment inside its span; the
+  collateral made explicit (letters and punctuation between invisible chars are
+  masked — that is the point); the 20-segment cap pinned as a residual; the
+  preserved controls (lone ZWJ/BOM, whitespace-separated chars, field boundary,
+  E3 still BLOCKs, one medium rule still REDACT). Benchmark E4 red → green:
+  12/12 · 7/7 · 0/8 · 8/8, exit 0; the pre-B1 tree with the same scanner 9/12
+  (E4 passes there too — the fix does not depend on B1). 173 tests green.
+- Learned (own words): "a rule that fires twenty times on one word is not twenty
+  findings — it is one finding the scanner could not see whole." And: writing the
+  test first showed me my own blind spots — two of my test inputs were wrong (a
+  word that tripped a second rule, words that were substrings of each other), and
+  the test told me before I could fool myself.
+- Learned (wording accepted from Pi's explanation — retell it in your own words
+  before relying on it): what changed is the granularity of a finding, not what is
+  detected. The regex still matches one character; the scanner now groups matches
+  that share a whitespace-bounded run, because that run is what a model reads as
+  one unit — the eye cannot see the channel. Everything between the first and
+  last invisible character goes inside the mask, and that collateral is the
+  point: text glued inside a hidden-text run is part of the run. Three things
+  were deliberately NOT changed: the cap (20 — now counting segments, so a REDACT
+  with more than 20 separate hidden segments still leaves the tail; pinned and
+  documented), the severity model (one medium rule still means REDACT, not
+  BLOCK), and every other rule. The one same-class side effect: digits between
+  two bidi controls (Trojan Source) are now masked with the controls.
+- Confused me:
+- Interview answer I can now give: (Pi's draft — make it yours) "Our benchmark used
+  to pass a case because a `[REDACTED]` token appeared somewhere. I made it check
+  what the agent could still read, and the first thing it showed was a weakness in
+  a 'passing' case: zero-width text masked one character at a time. The fix was
+  smaller than the detection — group the matches into the run the model reads, mask
+  that — and the test came first."
+- Tomorrow: B2 (`tools/list` fields + the description budget fail-closed), then decide
+  on extra golden cases (B1d error frame, `resource_link` name/title, REDACT in a
+  hidden field).
