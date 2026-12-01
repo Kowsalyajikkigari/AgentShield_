@@ -64,3 +64,43 @@
 - Tomorrow: B1 (only `content[].text` is scanned today — `structuredContent`, embedded
   resources and JSON-RPC `error` text pass untouched), then B2; A1b (record the frame
   that trips a pump) queued.
+
+## Day 4 — Dec 2 (review B1 fixed — every string of a result is scanned, decisions D1–D5)
+- Built: review finding B1 — the scanner only ever saw `content[].text`, so the very same
+  payload passed untouched in `structuredContent`, an embedded resource, a `resource_link`
+  and a JSON-RPC `error` frame. Now `_payload_leaves` walks every string VALUE of
+  `result`/`error`, scans each distinct string once (masked in every occurrence), tags a
+  hit outside content text with `where`, fails closed when a result is too big to scan
+  (`scan-budget-exceeded`), and keeps an error frame's shape when it withholds it
+  (synthetic JSON-RPC error). 28 regression tests (`tests/test_proxy_result_fields.py`),
+  repro B1a–d "not reproduced". Scope calls: keys excluded (R-7), oversized results may be
+  blocked in enforce (accepted), lab 08 + golden cases = next (evidence) session,
+  tool-description budget fail-closed → B2, request-side args budget → later. My own
+  check before commit: a string that sits in several places is now listed in `also_in`.
+- Learned (own words): "the trace must not hide the fact that the finding occurred in
+  multiple locations" — that was my check on the de-duplication. Scanning an identical
+  string once is fine and masking every copy is fine, but the record has to name the
+  other copies too, while a hit that occurs in one place keeps its old five-key shape.
+- Learned (wording accepted from Pi's Dec 2 explanation — retell it in your own words
+  before relying on it): the scanner sees ONE buffer; what changed is what goes
+  into it. The proxy used to copy `content[].text` into that buffer and nothing else, so a
+  payload anywhere else was invisible to the very rules that would have caught it in the
+  text — not a smarter rule was needed, but walking the whole payload with the same ones.
+  Every string value under `result` (or `error`) is now a "leaf" with an address.
+  Identical strings go in once — no redundant regex work, one finding instead of four — but
+  each copy remembers its offset, so masking rewrites all of them. Three exclusions, each
+  a decision rather than an oversight, all listed under R-7: JSON keys (a model reads
+  values), the envelope (`jsonrpc`/`id`/`method`), and base64 image/audio `data`.
+  `where` is added only to hits outside `content[].text`, so old traces read as before.
+  A result too big to scan in full (100 k chars) can no longer pass as ALLOW in enforce:
+  it becomes a HIGH `scan-budget-exceeded` finding, the same severity model decides, and
+  the message says "budget", not "injection". A blocked error frame stays an error frame
+  (code −32603) because the client already raised an error for that id; a REDACT on an
+  error masks the message and keeps `code` and safe `data`.
+- Confused me:
+- Interview answer I can now give: (Pi's draft — make it yours) "A filter is only as
+  good as the surface it reads. Ours read one field of a tool result; the fix was walking
+  the whole payload with the same rules — and turning 'I could not scan all of this'
+  into a fail-closed outcome instead of a silent pass."
+- Tomorrow: the B1 evidence session (lab 08 + golden cases so the benchmark number covers
+  the other fields), then B2 (`tools/list` fields + the description budget fail-closed).
