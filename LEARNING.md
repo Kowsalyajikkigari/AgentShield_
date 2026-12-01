@@ -33,18 +33,25 @@
 - Interview answer I can now give:
 - Tomorrow:
 
-## Day 3 — Dec 1 (external review preserved · A1 fixed)
+## Day 3 — Dec 1 (external review preserved · A1 + A2 fixed)
 - Built: preserved the 2026-11-27 external review + repro script (`d60b664`); recorded
   the Dec 1 decisions in the docs — Dec 13 aspirational, trace CLI → v0.2, publish
   later (`a4a361a`); fixed review finding A1: the server→agent pump now ends in
-  `finally: _shutdown()`, with a regression test and end-to-end evidence (`9c1e3f5`).
+  `finally: _shutdown()`, with a regression test and end-to-end evidence (`9c1e3f5`);
+  fixed review finding A2: every id lookup goes through `_id_key()` — never the raw,
+  attacker-chosen id — with in-process and end-to-end regression tests.
 - Learned (own words): "When the server-to-agent pump dies, the proxy now shuts down
   the session instead of leaving the agent waiting indefinitely. The agent host
   observes the server connection closing and can report or restart the failed session.
   Although the response is still lost, a visible failure is better than an indefinite
   hang because the failure is detectable and recoverable."
+- Learned, A2 (own words): "Python treats `True` as equal to `1` and gives both values the
+  same hash. This meant a server response with ID `true` could incorrectly match a
+  pending request with ID `1`. I learned why untrusted JSON-RPC IDs should never be used
+  directly for set-based correlation and how normalizing them into typed, hashable keys
+  prevents this bug while preserving request tracking."
 - Confused me:
-- Interview answer I can now give: (the paragraph above already works as one — say it
-  in your own words once out loud before relying on it)
-- Tomorrow: A2 (a server can send an `id` that is a list → crash), then A3; A1b
-  (record the frame that trips a pump) queued after A2/A3.
+- Interview answer I can now give: (the paragraphs above already work as ones — say them
+  in your own words once out loud before relying on them)
+- Tomorrow: A3 (an unguarded `tool in _quarantined_tools` check), then the B-group
+  scanner gaps; A1b (record the frame that trips a pump) queued after A3.
