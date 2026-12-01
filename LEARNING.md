@@ -192,3 +192,48 @@
 - Tomorrow: B2 (`tools/list` fields + the description budget fail-closed), then decide
   on extra golden cases (B1d error frame, `resource_link` name/title, REDACT in a
   hidden field).
+
+## Day 7 — Dec 2 (review B2 — a tool definition is more than its description)
+- Built: the B2 fix. The content scan of a `tools/list` response used to read ONE field,
+  `description`; title, annotations, schema text (nested property descriptions,
+  enum/default strings), `_meta` and `icons` passed with no verdict at all — confirmed over
+  the real wire with a FastMCP server — a tool without a description was skipped, and an
+  over-budget description was flagged but forwarded intact, in enforce and monitor alike.
+  Now every string value of a definition except `name` is a leaf in ONE buffer per
+  definition (same 100 k budget, same fail-closed rule as results), addressed
+  `<tool>.<path>`; enforce withholds every hit-bearing field (several poisoned fields cannot
+  hide one another), masks secrets in place, and withholds an uninspectable definition whole;
+  the fingerprint covers every scanned field, so a metadata-only rug pull is a redefinition.
+  Tests first: 31 (26 red on the old tree, 5 controls green). Benchmark 27 → 32 (E13
+  metadata, E14 budget, E15 metadata rug pull, M8, C9): 15/15 · 8/8 · 0/9 · 9/9; the same
+  labs and script on the pre-B2 tree 12/15 · 7/8. 204 tests green. Review repro B2a–c "not
+  reproduced"; 4 of 15 remain (C1–C3).
+- Learned (own words): "the mcp client listed the tools twice on its own after the change
+  notification, and the second time my proxy let the rugged tool through — because the
+  fingerprint had already accepted the new version as the baseline. The harness knew
+  something my design didn't: a quarantine has to hold on EVERY listing, not the first one
+  after the change." Also: my first pre-fix benchmark run crashed instead of reporting a
+  failure — a benchmark that cannot say "fail" is not a benchmark; it got a `why` and the
+  printer got `.get`.
+- Learned (wording accepted from Pi's explanation — retell it in your own words before
+  relying on it): B1 and B2 are the same lesson at two layers. B1 said "what the agent
+  reads is every string of the result"; B2 says "what the agent reads is every string of
+  the tool definition" — title, annotations, the schema's own text. The machinery did not
+  change: the same leaf walk, the same one buffer, the same budget and fail-closed rule as
+  a result, pointed at the tool instead of at `result`. Three things were deliberately
+  kept: `name` is an identifier, never scanned and never rewritten (a hostile name passes —
+  documented); the budget is now per definition, so a short description next to a huge
+  schema is over budget (the same accepted cost as D3); and the per-rule caps and
+  severities are untouched. The rug-pull change is a correction the golden case forced: a
+  quarantined tool is replaced by a stub — name, warning, empty schema — on every listing,
+  so no rugged field reaches the agent even when the client re-lists by itself.
+- Confused me:
+- Interview answer I can now give: (Pi's draft — make it yours) "A tool definition is
+  attacker-controlled text in every field, not just the description. We scanned one field;
+  I made the scan cover every string except the name, in one buffer per definition with the
+  same budget and fail-closed rule as a result, and the fingerprint cover the same fields.
+  The first golden case then showed the client re-listing by itself and the quarantine
+  lapsing — fixed, and that is now a test."
+- Tomorrow: C1–C3 (batches, unparseable lines, server-initiated messages — the last review
+  group), then stop adding detection: monitor mode on real tools for a week, an external
+  attack set, release checklist.
