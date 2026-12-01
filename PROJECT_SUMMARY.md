@@ -7,7 +7,8 @@
 **Author:** Kowsalya Jikkigari
 **Status:** v0.1.0 in final hardening (started Aug 2025, re-baselined Nov 2026).
 All six pillars run end-to-end over the real MCP protocol and the benchmark
-measures them; public release targeted Dec 13 (see README + `docs/ROADMAP.md`).
+measures them; public release aspirationally targeted Dec 13 — to be re-baselined after
+review findings A1–A3 are fixed (see README + `docs/ROADMAP.md`).
 
 ---
 
@@ -25,7 +26,7 @@ Python · MCP (Model Context Protocol) · asyncio · prompt-injection defense
   (Slack AI data exfiltration, Google Antigravity).
 - Designed the architecture around 6 pillars: proxying, injection inspection,
   YAML-based per-agent tool policies, secret redaction in transit, full session
-  recording/replay, and a measurable attack-suite benchmark for defense rates.
+  recording, and a measurable attack-suite benchmark for defense rates.
 
 ## 2. Resume entry — current (use this: every feature below runs and is benchmarked)
 
@@ -70,15 +71,18 @@ benchmark of malicious servers."
 | YAML policies, secret redaction in transit | ✅ Working |
 | Tool-description poisoning (B1) + rug-pull (B2) defenses | ✅ Working (listings scanned + fingerprinted, quarantine) |
 | Full session recording (JSONL traces, original bytes + verdicts) | ✅ Working |
-| Benchmark with measured defense rate | ✅ **9/9 attacks caught, 0/7 FP, ~1–2 ms overhead** |
+| Benchmark with measured defense rate | ✅ **9/9 attacks caught, 0/7 FP, ~1–2 ms overhead** (payloads in `content[].text` / tool `description`; other channels under hardening) |
 | Packaging + CI (pyproject, GitHub Actions: ruff + mypy + pytest on ubuntu/windows × 3.10/3.12) | ✅ Done (M6, Nov 23) |
 | Docs (ARCHITECTURE, THREAT_MODEL, SECURITY, CHANGELOG) | ✅ Written (M7; screenshots/GIFs pending) |
 
 If asked "how far along is it?": "All six pillars work end-to-end over the real
 MCP protocol, and the benchmark suite measures it — 9 of 9 attack servers
-caught with zero false positives and about 2 ms overhead. Packaging, CI and
-the core docs are done; what remains before the public v0.1.0 (target Dec 13)
-is the final hardening pass, screenshots, and the release itself."
+caught with zero false positives and about 2 ms overhead (every lab's payload
+sits in `content[].text` or a tool `description`; other channels are being
+hardened). Packaging, CI and the core docs are done; what remains before the
+public v0.1.0 is a hardening pass against an external code review (15 verified
+findings: hang/DoS, scanner coverage gaps, unscanned frame types) with
+regression tests and benchmark cases for each, screenshots, and the release."
 
 ## 5. Skills / keywords this project demonstrates
 

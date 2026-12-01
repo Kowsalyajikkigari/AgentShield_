@@ -2,7 +2,8 @@
 
 > **Re-baselined 2026-11-13** — real dates. Supersedes the dates in
 > `00-PLAN-30DAY.md` (its scope decisions remain valid).
-> **Targets: DEMO-READY Nov 30 · PRODUCTION (v0.1.0, public) Dec 13.**
+> **Targets: DEMO-READY Nov 30 (slipped) · PRODUCTION (v0.1.0, public) Dec 13 —
+> aspirational; re-baselined after review findings A1–A3 (owner decision 2026-12-01).**
 
 | Milestone | Dates | Deliverable | Done when |
 |---|---|---|---|
@@ -14,8 +15,8 @@
 | **M5 Benchmark** ✅ | Dec 1–4 (DONE Nov 22 — A4/B2 defenses closed first) | all 7 malicious labs built (04 invisible-unicode, 05 homoglyph, 06 rug-pull, 07 base64); `python benchmarks/run_bench.py`: 22 golden cases (9 enforce / 6 monitor / 7 clean) + latency; 103 tests green | **9/9 attacks caught, 0/7 FP, +1.8 ms median overhead** — `benchmarks/report.json` reproducible from a clean clone |
 | **M6 Packaging + CI** ✅ | Dec 5–7 (DONE Nov 23) | pyproject, `pip install -e .`, GitHub Actions (ruff+mypy+pytest), tests green | fresh clone → install → demo runs; + POSIX exit-code fix, workflow_dispatch |
 | **M7 Docs** 🔄 | Dec 8–9 (core DONE Nov 23) | README v2 + GIFs, THREAT_MODEL.md, SECURITY.md, ARCHITECTURE.md | another dev can install & run without asking us — **docs written; CHANGELOG done; GIFs/screenshots still pending** |
-| **M8 Hardening buffer** 🔄 | Dec 10–11 (started Nov 23) | failure-mode tests, README fixes, scope debt | latency sampling hardened (ROUNDS 15 + interleaved A/B cycles, min-of-medians — sequential runs could read a spuriously negative overhead); R-4 trace-secret masking + GIFs next |
-| **M9 SHIP** 🚢 | Dec 12–13 | repo public, tag `v0.1.0`, publish (blog/Show HN/LinkedIn) | **PRODUCTION Dec 13** |
+| **M8 Hardening buffer** 🔄 | Dec 10–11 (started Nov 23) | failure-mode tests, README fixes, scope debt | latency sampling hardened (ROUNDS 15 + interleaved A/B cycles, min-of-medians — sequential runs could read a spuriously negative overhead); R-4 trace-secret masking done; **Nov 27 external review: 15 findings (hang/DoS, scanner coverage gaps, unscanned frame types), all 15 reproduced on the real repo Dec 1 — one fix per session, failing test first, golden case per fix (`docs/REVIEW-2026-11-27.md`)**; GIFs next |
+| **M9 SHIP** 🚢 | Dec 12–13 (aspirational) | repo public, tag `v0.1.0` — only on the owner's explicit approval | **PRODUCTION Dec 13** — blog / Show HN / LinkedIn and the mock interview are post-release career tasks, not release criteria |
 
 ## Definition of DEMO-READY (Nov 30)
 

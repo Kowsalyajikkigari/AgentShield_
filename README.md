@@ -102,6 +102,11 @@ you're cautious (verdicts, no blocking), then flip to `enforce`.
 
 Run it yourself: `python benchmarks/run_bench.py` → `benchmarks/report.json`.
 
+**Scope of these numbers:** every lab delivers its payload through `content[].text` or a
+tool `description`. Other channels (`structuredContent`, embedded resources, JSON-RPC
+`error` text, batch arrays, server-initiated messages) have no golden case yet and are being
+hardened (`docs/REVIEW-2026-11-27.md`, groups B/C).
+
 ## ⚠️ Limitations (read before deploying)
 
 - **"Blocked 9 of 9 lab attacks" ≠ "injection-proof."** rules-v1 is a

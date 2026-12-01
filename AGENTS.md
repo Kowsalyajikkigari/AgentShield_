@@ -1,7 +1,7 @@
 # AGENTS.md — briefing for AI coding agents
 
 > **Read this first in every session.** It replaces re-reading ~5,000 lines of code + docs.
-> Baseline: commit `d4c9f7b` + the 2026-11-25 fix pass (118 tests green, ruff + mypy clean).
+> Baseline 2026-12-01: commit `d60b664` — 118 tests green, ruff + mypy clean, benchmark 9/9 · 6/6 · 0/7.
 >
 > **Rule: the code wins.** This file is a map, not the territory. Anything marked
 > *(verify)* changes often — check it before relying on it. If this file and the code
@@ -124,7 +124,11 @@ Deep dives when needed: `docs/ARCHITECTURE.md` (how it works), `docs/THREAT_MODE
 
 Plus 6 monitor cases (M1–M6, payload forwarded untouched) and 7 clean controls (C1–C7,
 must pass untouched). Each lab keeps a **clean control tool** — false positives matter as
-much as catches. Last run: 9/9 caught, 6/6 monitor, 0/7 FP, ~1–2 ms overhead.
+much as catches. Last run (Dec 1): 9/9 caught, 6/6 monitor, 0/7 FP; the overhead reads within
+run-to-run noise (+1.1 ms Nov 25, −1.1 ms Dec 1) — don't quote a precise figure. **Scope:**
+every lab puts its payload in `content[].text` or a tool `description`; the number says
+nothing about `structuredContent`, embedded resources, JSON-RPC `error`, batches or
+server-initiated messages (review groups B/C) until golden cases exist for them.
 
 ## 5. Commands
 
@@ -145,16 +149,17 @@ Run real servers isolated: `npx -y @modelcontextprotocol/server-filesystem --rea
 (Node runtime) or a throwaway venv. On Windows, hand `agentshield run` the full path to
 `npx.cmd` (plain `npx` is not an executable `subprocess.Popen` can launch).
 
-## 6. Known issues & doc drift (as of baseline — confirm before acting)
+## 6. Known issues & doc drift (as of 2026-12-01 — confirm before acting)
 
-**Robustness (M8 hardening material):**
-- Pump threads catch only `(ValueError, OSError)`. `_pump_s2c` has **no
-  `finally: self._shutdown()`** (C2S does) → any other exception type kills the S2C pump
-  silently, main thread waits on `child.wait()`, agent hangs.
-- `_inspect_request` evaluates `tool in self._quarantined_tools` outside its
-  `isinstance(tool, str)` guard → a malformed request with an unhashable `name`
-  raises `TypeError` (reachable only in enforce mode after a B2 quarantine, with arg-rule hits).
-- `TraceRecorder` opens with `"w"` → a same-second path collision silently overwrites.
+**Robustness — single source: `docs/REVIEW-2026-11-27.md` (external read-only review, 15 findings).**
+A1–A5 hang/DoS (S2C pump has no `finally: _shutdown()`; an unhashable `id`/`name` crashes a
+pump; `tool in _quarantined_tools` unguarded; unbounded lines/pending sets; recorder opens
+`"w"`) · B1–B2 scanner coverage gaps (only `content[].text` and tool `description` are
+scanned) · C1–C3 frame types forwarded unscanned (batches, unparseable lines, server-initiated
+requests/notifications). **All 15 reproduced on the real repo 2026-12-01** (A4/A5 untested):
+`python benchmarks/review_repro_2026_11_27.py` → exit 0 none / 1 some / 2 control failed.
+Fix order: A1 → A2 → A3 → B1 → B2 → C1 → C2 → C3, ONE per session, failing test first, a
+benchmark golden case per fix. Reproduce before fixing; never "fix" what didn't reproduce.
 
 **Fixed 2026-11-25 (keep the lessons):**
 - `exfil-verb-to-url` fired on the verb ALONE and BLOCKed benign "copy this link:
@@ -179,25 +184,25 @@ between ANY two runs (`accessed:` time changes on read) — never read that as a
 
 M0–M6 done (proxy, detection, policy/redaction/enforce, demo, benchmark, packaging + CI).
 M7 docs: written, GIFs/screenshots pending. **M8 hardening: in progress** (latency sampling
-and R-4 masking done; failure-mode tests + scope debt next). M9 ship `v0.1.0` target Dec 13.
+and R-4 masking done; now the 15 review findings, §6). M9 ship `v0.1.0`: Dec 13 is
+ASPIRATIONAL — re-baseline after A1–A3 from measured effort.
 Out of scope by decision: HTTP transport, `prompts/`/`resources/` channels (B4, planned),
-LLM-as-judge (stretch), cross-server context isolation (v2).
+LLM-as-judge (stretch), cross-server context isolation (v2), and every trace CLI
+(`trace show` / `trace replay` / `trace explain` → v0.2; `cli.py` has only `run`).
 
-**Week plan agreed 2026-11-25 — ship `v0.1.0` by Sun Nov 29.** Owner's requirements (not
-negotiable): he drives the tests himself, runs it in a real environment himself, and can
-understand the output. Thu 26 — hardening fixes (S2C `finally: _shutdown()`; guard
-`tool in _quarantined_tools` with `isinstance`) + failure-mode tests + a one-page
-"what to look for" checklist; owner runs demo/bench/real-server himself. Fri 27 — build
-`agentshield trace explain` (incident report per BLOCK/REDACT: HOW = rule descriptions, WHERE
-from = tool + direction, WHICH text = snippet, RISK = category → plain words, HANDLED =
-enforced) — the owner's stated requirement ("the output is not yes/no"); owner reads a trace
-with it. Sat 28 — real environment in the owner's hands (filesystem server via npx; optionally
-pi with a tool through the shield) + pre-flight (fresh-clone test, secrets-in-history scan,
-version → 0.1.0, docs). Sun 29 — tag `v0.1.0`, repo public; owner does a solo fresh-clone run
-with no help. **The only new feature this week is `trace explain`.** v0.2 queue: incident
-report inside the proxy verdict, `trace replay`, LLM-judge eval, HTTP transport. The
-real-server smoke script is uncommitted at `%TEMP%\agentshield_real\real_server_smoke.py` —
-move into `benchmarks/` once the owner agrees.
+**Owner decisions 2026-12-01 (supersede the Nov 25 week plan, which slipped):** finish v0.1.0
+properly, don't expand it — fix findings, add regression coverage, sync docs, verify real
+functionality, complete release checks. (1) Dec 13 is aspirational, never at the cost of
+quality; give a realistic remaining-work estimate after A1–A3. (2) `trace explain` → v0.2;
+docs describe only what exists. (3) Blog / Show HN / LinkedIn / mock interview are
+post-release career tasks, not release criteria; screenshots/GIFs and release docs ARE.
+Still binding from Nov 25: the owner drives the tests, runs the real environment himself
+(filesystem server via npx) and must be able to explain the output; pre-flight = fresh-clone
+test, secrets-in-history scan, version → 0.1.0, one solo unaided fresh-clone run.
+**No push, tag, publish or public repo without the owner's explicit approval** (6 commits
+were unpushed on Dec 1). v0.2 queue: incident report inside the proxy verdict, trace CLI,
+LLM-judge eval, HTTP transport. The real-server smoke script is uncommitted at
+`%TEMP%\agentshield_real\real_server_smoke.py` — move into `benchmarks/` once the owner agrees.
 
 ## 8. Vocabulary (use these exact terms)
 

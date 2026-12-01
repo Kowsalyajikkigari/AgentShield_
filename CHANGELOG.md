@@ -3,7 +3,7 @@
 All notable changes to AgentShield are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/); versioning: SemVer.
 
-## [Unreleased] — targeting v0.1.0 (Dec 13)
+## [Unreleased] — targeting v0.1.0 (Dec 13, aspirational — re-baselined after A1–A3)
 
 Everything below is the pre-tag development log, organized by milestone.
 The benchmark numbers quoted are reproducible via `python benchmarks/run_bench.py`.
@@ -73,6 +73,15 @@ The benchmark numbers quoted are reproducible via `python benchmarks/run_bench.p
   never-break invariants, labs→benchmark map, known issues/doc drift, and the
   owner working contract (understand → review → change one thing → explain
   back); auto-loaded by AI coding agents as a context file
+- External code review of 2026-11-27 preserved (`docs/REVIEW-2026-11-27.md` +
+  `benchmarks/review_repro_2026_11_27.py`): 15 findings — A1–A5 hang/DoS,
+  B1–B2 scanner coverage gaps, C1–C3 unscanned frame types; all 15 reproduced
+  on the real repo Dec 1. Fixed one per session, failing test first
+- Owner decisions Dec 1: Dec 13 is aspirational (re-baseline after A1–A3);
+  the trace CLI (`show` / `replay` / `explain`) moves to v0.2 — docs describe
+  only what exists; blog / publishing / mock interview are post-release tasks.
+  README + `PROJECT_SUMMARY.md` now state the benchmark's scope (payloads in
+  `content[].text` / tool `description` only)
 
 ### Fixed
 - detection: `exfil-verb-to-url` false positive — the rule fired on the verb
