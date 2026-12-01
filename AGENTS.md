@@ -156,7 +156,11 @@ A1–A5 hang/DoS (S2C pump has no `finally: _shutdown()`; an unhashable `id`/`na
 pump; `tool in _quarantined_tools` unguarded; unbounded lines/pending sets; recorder opens
 `"w"`) · B1–B2 scanner coverage gaps (only `content[].text` and tool `description` are
 scanned) · C1–C3 frame types forwarded unscanned (batches, unparseable lines, server-initiated
-requests/notifications). **All 15 reproduced on the real repo 2026-12-01** (A4/A5 untested):
+requests/notifications). **A1 FIXED 2026-12-01** (`finally: _shutdown()` in `_pump_s2c`; 14 remain).
+Repro note: the A1 line counts lines received, so it only flips when A2 lands. New gap seen
+while fixing A1 (queue as **A1b**): the S2C pump records a frame only AFTER processing it, so
+the frame that trips the pump is missing from the trace. All 15 reproduced on the real repo
+2026-12-01 (A4/A5 untested):
 `python benchmarks/review_repro_2026_11_27.py` → exit 0 none / 1 some / 2 control failed.
 Fix order: A1 → A2 → A3 → B1 → B2 → C1 → C2 → C3, ONE per session, failing test first, a
 benchmark golden case per fix. Reproduce before fixing; never "fix" what didn't reproduce.

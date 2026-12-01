@@ -294,6 +294,11 @@ class Proxy:
                     sys.stdout.flush()
         except (ValueError, OSError):
             pass
+        finally:
+            # However this pump ends — child EOF, a closed stream, or an
+            # unexpected exception mid-frame — the session must END, not hang:
+            # this is what lets child.wait() in run() return (review A1).
+            self._shutdown()
 
     def _pump_stderr(self, child: subprocess.Popen[str]) -> None:
         """Server diagnostics -> our stderr (never the protocol channel)."""

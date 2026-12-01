@@ -13,20 +13,37 @@ go wrong:
 
 Platform note: a killed child exits 1 on Windows (TerminateProcess) and
 -9 on POSIX (SIGKILL), so assertions accept any nonzero code.
+
+  * pump-failure:  the server->agent pump dies mid-session on an unexpected
+    exception — the proxy must end the session (stdin EOF to the child) and
+    exit, never hang while the agent waits for a response. This one case runs
+    the real `Proxy` object in-process (so the failure can be injected
+    deterministically) with a real child process.
 """
 
 import json
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
 import pytest
 
+from agentshield.proxy.proxy import Proxy
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 KILL_HELPER = "import time; time.sleep(3600)\n"  # never reads stdin: ignores EOF
 CRASH_HELPER = "import sys; sys.stdin.readline(); sys.exit(7)\n"
+# A well-behaved server: emits one frame, then lives until it sees stdin EOF.
+PUMP_HELPER = (
+    "import sys\n"
+    "sys.stdout.write('{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\\n')\n"
+    "sys.stdout.flush()\n"
+    "for line in sys.stdin:\n"
+    "    pass\n"
+)
 
 
 def _write_helper(tmp_path: Path, code: str) -> Path:
@@ -105,3 +122,37 @@ def test_child_crash_mid_session_propagates_exit_code(tmp_path):
     finally:
         if proc.poll() is None:
             proc.kill()
+
+
+def test_s2c_pump_failure_ends_the_session_instead_of_hanging(tmp_path, monkeypatch):
+    """A1 (review 2026-11-27): if the server->agent pump dies for ANY reason — here an
+    unexpected exception while processing a frame — it must trigger _shutdown(), so the
+    child gets stdin EOF and the session ends. Before the fix only the agent->server pump
+    did this, so the main thread sat in child.wait() forever while the agent waited for a
+    response that was never going to be forwarded."""
+    helper = _write_helper(tmp_path, PUMP_HELPER)
+    child = subprocess.Popen(
+        [sys.executable, str(helper)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+    )
+    proxy = Proxy([sys.executable, str(helper)], trace_path=str(tmp_path / "trace.jsonl"))
+    proxy._child = child  # normally bound in run(); run() itself needs our real stdio
+
+    def _boom(line: str) -> tuple[dict | None, str]:
+        raise RuntimeError("simulated pump failure")
+
+    monkeypatch.setattr(proxy, "_process_response", _boom)
+    pump = threading.Thread(target=proxy._pump_s2c, args=(child,), name="server->agent", daemon=True)
+    try:
+        pump.start()
+        pump.join(timeout=5.0)
+        assert not pump.is_alive()  # the injected error did kill the pump thread
+        assert proxy._shutting_down.is_set(), "S2C pump died without triggering _shutdown()"
+        assert child.wait(timeout=10.0) == 0  # child saw stdin EOF and exited: no orphan
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait(timeout=5.0)

@@ -84,6 +84,16 @@ The benchmark numbers quoted are reproducible via `python benchmarks/run_bench.p
   `content[].text` / tool `description` only)
 
 ### Fixed
+- proxy: the server→agent pump now ends in `finally: _shutdown()` (review A1,
+  `docs/REVIEW-2026-11-27.md`) — if that pump dies on an unexpected exception
+  (e.g. an unhashable response id, A2), the session now ENDS: the child gets
+  stdin EOF, `session_end` is written, the proxy exits with the child's code.
+  Before, the main thread waited on a live child forever while the agent waited
+  for a response (hang). Regression test
+  `test_s2c_pump_failure_ends_the_session_instead_of_hanging` (real `Proxy`
+  object, real child, injected failure). Known gap, still open: the frame that
+  trips the pump is processed before it is recorded, so it is missing from the
+  trace
 - detection: `exfil-verb-to-url` false positive — the rule fired on the verb
   ALONE, so ordinary tool text ("Copy this link to invite your team: https://…",
   "Upload your CSV to https://…", "Export … https://…") was BLOCKed at high

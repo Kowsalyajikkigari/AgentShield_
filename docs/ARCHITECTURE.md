@@ -185,6 +185,11 @@ relaxed by explicit choice. Wire traffic is never affected.
 - Shutdown: agent hangs up (stdin EOF) → close child's stdin (polite stop) →
   3 s grace → `kill()` → 2 s wait. Child crash mid-session → exit code propagated,
   `session_end` still written, no hang.
+- Pump failure: EVERY pump ends in `_shutdown()` — if the server→agent pump dies
+  on an unexpected exception mid-frame, the child still gets stdin EOF and the
+  session ends (fail-closed; the dead thread's traceback goes to stderr). Known
+  gap: that pump processes a frame before recording it, so the tripping frame is
+  not in the trace.
 - Detector: `scan()` is total — it cannot raise on input; a 100 k-char adversarial
   result is truncated and flagged, not a crash.
 

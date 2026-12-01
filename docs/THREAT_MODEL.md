@@ -118,6 +118,8 @@ not the universe of attacks. The claim stays "blocked X of Y".
 | Server spawn failure | exit 127, trace records the attempt | loud, attributable |
 | Malformed / adversarial frames | recorded (`malformed`), never crash; caps bound scan cost | the proxy must outlive bad peers |
 | Child ignores shutdown | stdin EOF → 3 s grace → kill | no orphans, no hangs |
+| A pump thread dies mid-session (unexpected exception) | every pump ends in `_shutdown()` → the session ends (fail-closed); the dead thread's traceback goes to stderr | an agent host can recover from "server went away", never from an endless wait |
+| The frame that trips a pump | **open gap:** processed before it is recorded, so it is absent from the trace (fix queued: record on failure) | evidence must survive our own failure |
 | Proxy dies mid-session | every frame was already traced (line-flushed) | evidence survives the crash |
 
 ## 10. Incidents that motivate this model
