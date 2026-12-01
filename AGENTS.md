@@ -192,16 +192,17 @@ between ANY two runs (`accessed:` time changes on read) — never read that as a
 
 M0–M6 done (proxy, detection, policy/redaction/enforce, demo, benchmark, packaging + CI).
 M7 docs: written, GIFs/screenshots pending. **M8 hardening: in progress** (latency sampling
-and R-4 masking done; now the 15 review findings, §6). M9 ship `v0.1.0`: Dec 13 is
-ASPIRATIONAL — re-baseline after A1–A3 from measured effort.
+and R-4 masking done; now the 15 review findings, §6). M9 ship `v0.1.0`: **January 2027**
+(re-baselined 2026-12-01 after A1–A3: 17–26 sessions at the measured pace; Dec 13 dropped).
 Out of scope by decision: HTTP transport, `prompts/`/`resources/` channels (B4, planned),
 LLM-as-judge (stretch), cross-server context isolation (v2), and every trace CLI
 (`trace show` / `trace replay` / `trace explain` → v0.2; `cli.py` has only `run`).
 
 **Owner decisions 2026-12-01 (supersede the Nov 25 week plan, which slipped):** finish v0.1.0
 properly, don't expand it — fix findings, add regression coverage, sync docs, verify real
-functionality, complete release checks. (1) Dec 13 is aspirational, never at the cost of
-quality; give a realistic remaining-work estimate after A1–A3. (2) `trace explain` → v0.2;
+functionality, complete release checks. (1) Never at the cost of quality: the Dec 1 estimate
+after A1–A3 was 17–26 sessions, so the target is **January 2027** and Dec 13 is dropped.
+(2) `trace explain` → v0.2;
 docs describe only what exists. (3) Blog / Show HN / LinkedIn / mock interview are
 post-release career tasks, not release criteria; screenshots/GIFs and release docs ARE.
 Still binding from Nov 25: the owner drives the tests, runs the real environment himself

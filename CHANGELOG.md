@@ -3,7 +3,7 @@
 All notable changes to AgentShield are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/); versioning: SemVer.
 
-## [Unreleased] — targeting v0.1.0 (Dec 13, aspirational — re-baselined after A1–A3)
+## [Unreleased] — targeting v0.1.0 (January 2027; re-baselined 2026-12-01 after A1–A3)
 
 Everything below is the pre-tag development log, organized by milestone.
 The benchmark numbers quoted are reproducible via `python benchmarks/run_bench.py`.
@@ -77,7 +77,8 @@ The benchmark numbers quoted are reproducible via `python benchmarks/run_bench.p
   `benchmarks/review_repro_2026_11_27.py`): 15 findings — A1–A5 hang/DoS,
   B1–B2 scanner coverage gaps, C1–C3 unscanned frame types; all 15 reproduced
   on the real repo Dec 1. Fixed one per session, failing test first
-- Owner decisions Dec 1: Dec 13 is aspirational (re-baseline after A1–A3);
+- Owner decisions Dec 1: Dec 13 aspirational → re-baselined the same day after A1–A3
+  to January 2027 (17–26 sessions at the measured pace);
   the trace CLI (`show` / `replay` / `explain`) moves to v0.2 — docs describe
   only what exists; blog / publishing / mock interview are post-release tasks.
   README + `PROJECT_SUMMARY.md` now state the benchmark's scope (payloads in

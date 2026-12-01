@@ -7,8 +7,8 @@
 **Author:** Kowsalya Jikkigari
 **Status:** v0.1.0 in final hardening (started Aug 2025, re-baselined Nov 2026).
 All six pillars run end-to-end over the real MCP protocol and the benchmark
-measures them; public release aspirationally targeted Dec 13 — to be re-baselined after
-review findings A1–A3 are fixed (see README + `docs/ROADMAP.md`).
+measures them; public release targeted January 2027 (re-baselined 2026-12-01 after review
+findings A1–A3; see README + `docs/ROADMAP.md`).
 
 ---
 
