@@ -38,7 +38,10 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
-    "pytest>=8",
+    # pytest 9.2.0 crashes at session start on Python 3.10 while registering a
+    # plugin's fixture (AttributeError: 'NodeId' object has no attribute
+    # '_str_cache'); 9.1.1 and earlier work. Release pre-flight, 2026-12-24.
+    "pytest>=8,<9.2",
     "pytest-asyncio>=1.0",
     "ruff>=0.8",
     "mypy>=1.13",

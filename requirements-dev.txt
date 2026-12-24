@@ -1,5 +1,5 @@
 # Dev tools (superseded by pyproject extras — prefer:  pip install -e ".[dev]")
-pytest>=8
+pytest>=8,<9.2  # pytest 9.2.0 crashes at session start on Python 3.10 (NodeId._str_cache)
 pytest-asyncio>=1.0
 ruff>=0.8
 mypy>=1.13
