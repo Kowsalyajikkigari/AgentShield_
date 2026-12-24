@@ -264,6 +264,39 @@ The benchmark numbers quoted are reproducible via `python benchmarks/run_bench.p
   also re-lists the tool and checks its definition. 15/15 · 8/8 · 0/9 · 9/9, exit 0; the
   SAME labs and script on the pre-B2 tree 12/15 · 7/8 · 0/9 · 9/9. Docs synced: AGENTS,
   README, THREAT_MODEL, ROADMAP, ATTACK_TAXONOMY, PROJECT_SUMMARY, INTERVIEW_PREP.
+- proxy (review C1 — JSON-RPC batch arrays; fixed Dec 24): a line that is a JSON ARRAY used
+  to pass through BOTH directions untouched (`not isinstance(doc, dict)` → unscanned, no
+  verdict, no policy). Now an array is a batch and every element gets what the same frame
+  alone would get:
+  - **C2S:** each object element is checked by `_inspect_request` (policy allow/deny, arg
+    rules, quarantine); non-object elements are INVALID — recorded in `verdict.elements`
+    (`index`, `type`, `id`, `action`, `invalid`, `scanned_chars`, `truncated`; a string is
+    scanned so the record shows an instruction) and, in enforce, answered locally with the
+    spec's `-32600 Invalid Request` (`id: null`); nested arrays are not recursed. In
+    enforce, local replies (policy BLOCK / invalid) are HELD in a `_PendingBatch` and merged
+    with the server's answers into ONE response array once every forwarded id has been
+    answered (`_id_batch` keyed by `_id_key`, first registration wins) — so a reduced
+    batch still yields one valid response array, never loose replies or a lost answer. An
+    all-local batch gets one local array; a batch still pending at shutdown is dropped and
+    recorded `batch-incomplete` (never partially emitted).
+  - **S2C:** an array is scanned/enforced per element — `verdict.elements` summaries, hits
+    tagged with `element`, action = strongest ELEMENT action (`_strongest`: two one-rule
+    REDACT elements stay REDACT, never `decide(all hits)`), non-object elements invalid
+    (recorded; enforce replaces with `-32600`), tracked replies (`tools/call`,
+    `tools/list`) served by their existing handlers. Clean batch byte-identical; monitor
+    never modifies the line. A server line containing an awaited batch reply is held: the
+    awaited elements complete their batch, while non-awaited elements leave immediately as
+    their own single messages in element order before the completed arrays (outbox).
+  - **Trace:** record-level `"batch"` on a held S2C frame, `"type": "batch-reply"` for the
+    combined array (after the held frame's record), `"type": "batch-incomplete"` at
+    shutdown. Passthrough and single frames are untouched (`_inspect_request`'s exact path).
+  Tests written first: `tests/test_c1_batches.py` (42 — in-process contract + raw-client
+  wire e2e over the real proxy; the pre-fix tree failed the contract); full suite 246 green,
+  ruff + mypy clean. Review repro: C1 → `not reproduced`, 4/4 controls ok (3 of 15 remain:
+  C2, C3a, C3b). Benchmark unchanged: 32 cases, 15/15 · 8/8 · 0/9 · 9/9, exit 0 — no golden
+  case for batches (the mcp SDK client does not exercise arrays; wire tests cover the
+  transport). Docs synced: AGENTS, README, THREAT_MODEL, ARCHITECTURE, ROADMAP,
+  ATTACK_TAXONOMY, PROJECT_SUMMARY, INTERVIEW_PREP, REVIEW fix log.
 - detection: `exfil-verb-to-url` false positive — the rule fired on the verb
   ALONE, so ordinary tool text ("Copy this link to invite your team: https://…",
   "Upload your CSV to https://…", "Export … https://…") was BLOCKed at high

@@ -43,8 +43,8 @@ audit at a glance.
 
 | Pump | Direction | Notes |
 |---|---|---|
-| C2S | agent stdin → child stdin | can emit synthetic policy BLOCKs to our stdout |
-| S2C | child stdout → agent stdout | scan + enforce rewrites happen here |
+| C2S | agent stdin → child stdin | can emit synthetic policy BLOCKs to our stdout; holds local replies of a reduced request batch until the server answers |
+| S2C | child stdout → agent stdout | scan + enforce rewrites happen here; held batch replies drain through the outbox |
 | stderr | child stderr → our stderr | diagnostics; **our stdout carries protocol ONLY** |
 
 ## 3. Module map
@@ -52,7 +52,7 @@ audit at a glance.
 ```
 agentshield/
 ├── cli.py             argparse: `run --mode --policy --trace -- <server cmd>`
-├── proxy/proxy.py     the pumps + semantic layer + enforcement (the heart, ~700 lines)
+├── proxy/proxy.py     the pumps + semantic layer + enforcement + batches (the heart, ~1600 lines)
 ├── detection/
 │   ├── rules.py       RULES: 12 compiled regexes + severity (data, not code)
 │   ├── scanner.py     scan(text) -> Verdict — 3 passes + secret findings + caps
@@ -99,6 +99,24 @@ hold it raw: every lookup goes through `_id_key(rid)` (str → str; numbers keep
 `1 == 1.0`; bool excluded; anything else keyed by canonical JSON text). A list or
 dict id is therefore just "not a pending call" — forwarded and traced like any
 unknown id, never a crash (review A2).
+
+**JSON-RPC batches (review C1, Dec 24):** a line that is a JSON ARRAY is a batch, not
+a passthrough. Every object element gets the single-frame treatment (C2S policy; S2C
+scan + enforce, tracked ids correlated through `_id_key`); every non-object element is
+INVALID — recorded in `verdict.elements` (`index`, `type`, `id`, `action`, `invalid`,
+`scanned_chars`, `truncated`; a string is also scanned for the record), and in enforce
+answered locally with `-32600 Invalid Request` (`id: null`). Nested arrays are invalid
+elements, never recursed. A batch verdict's action is the strongest ELEMENT action
+(`_strongest`): two one-rule REDACT elements stay REDACT instead of becoming a BLOCK
+that withholds nothing. On the request side, enforce holds the local replies (policy
+BLOCK / invalid) in a `_PendingBatch` and merges them with the server's answers into
+ONE response array once every forwarded id is answered — so a reduced request batch
+still gets exactly one valid response array; an all-local batch gets one locally-built
+array. On the response side, clean batches stay byte-identical, monitor never touches
+the line, and a server line touching an awaited batch is held: awaited elements
+complete their batch, non-awaited elements leave as their own single messages (outbox)
+before the completed arrays. At shutdown an incomplete batch is dropped (never emitted
+partially) and recorded as `batch-incomplete`.
 
 ## 5. The scan pipeline (detection/scanner.py)
 
@@ -209,6 +227,13 @@ JSONL, one record per line, flushed per line (tail-able live):
 {"ts": "...", "event": "session_end", "exit_code": 0, "frames": 12}
 ```
 
+C1 batches add three shapes: a held S2C frame carries `"batch": <id>` beside its
+verdict; the combined response array the agent received is its own record
+`{"ts": "...", "dir": "S2C", "type": "batch-reply", "batch": <id>, "raw": "<combined array>"}`
+(emitted after the held frame's record); a request batch still unanswered at shutdown
+is recorded as `{"ts": "...", "type": "batch-incomplete", "batch": <id>, "awaited": [<raw ids>]}`
+and never emitted partially.
+
 Invariants: original bytes survive every rewrite; invalid JSON lines are recorded
 as `"type": "malformed"` (never dropped, never crash); the proxy's own exit code
 is normalized to 8-bit so `session_end.exit_code` always equals the real process
@@ -228,7 +253,8 @@ relaxed by explicit choice. Wire traffic is never affected.
   silently weaken enforcement). Server spawn failure → exit 127.
 - Shutdown: agent hangs up (stdin EOF) → close child's stdin (polite stop) →
   3 s grace → `kill()` → 2 s wait. Child crash mid-session → exit code propagated,
-  `session_end` still written, no hang.
+  `session_end` still written, no hang. A pending request batch (C1) is dropped and
+  recorded as `batch-incomplete` (with the ids still awaited).
 - Pump failure: EVERY pump ends in `_shutdown()` — if the server→agent pump dies
   on an unexpected exception mid-frame, the child still gets stdin EOF and the
   session ends (fail-closed; the dead thread's traceback goes to stderr). Known
@@ -245,7 +271,9 @@ relaxed by explicit choice. Wire traffic is never affected.
 stdio transport only (no HTTP/session concerns); `tools/*` channel only —
 `prompts/` and `resources/` payloads pass unscanned today (taxonomy B4, planned);
 no LLM-as-judge (rules-only v1 by scope cut); per-server policy only (no shared
-context isolation across servers). Full list with reasons: `THREAT_MODEL.md`.
+context isolation across servers); review C2/C3 still open — unparseable lines and
+server-initiated requests / ordinary notifications are forwarded unscanned in every
+mode (C1 batches are handled). Full list with reasons: `THREAT_MODEL.md`.
 
 ## 11. Design decisions at a glance
 

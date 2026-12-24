@@ -52,6 +52,7 @@ from typing import Any, Sequence
 from ..detection.scanner import (
     ALLOW,
     BLOCK,
+    ENGINE,
     MAX_SCAN_CHARS,
     REDACT,
     Hit,
@@ -84,6 +85,99 @@ def _redefinition_hit(tool: str) -> Hit:
 
 BUDGET_RULE = "scan-budget-exceeded"
 SYNTHETIC_ERROR_CODE = -32603  # JSON-RPC "internal error": we answer on the server's behalf
+
+# -- C1: JSON-RPC batch arrays ----------------------------------------------------
+# A line that is a JSON ARRAY is a batch: valid JSON, valid JSON-RPC 2.0, and not
+# an object — so every `isinstance(doc, dict)` gate used to wave it through
+# uninspected (review 2026-11-27, C1). Now each element gets exactly what the same
+# frame alone would get, and a reduced request batch is answered with ONE valid
+# response array. Non-object elements are INVALID (a batch element is an object; a
+# nested array is not a nested batch): recorded — a string is also scanned, so the
+# record shows whether it carried an instruction — and in enforce replaced by the
+# spec's own answer, an Invalid Request error with a null id. Never recursed.
+INVALID_REQUEST_CODE = -32600
+_WITHHOLD_LABELS = frozenset({"blocked", "withheld-description", "withheld-budget",
+                              "withheld-metadata", "blocked-request", "quarantined"})
+_REDACT_LABELS = frozenset({"redacted", "redacted-description", "redacted-metadata"})
+
+
+def _invalid_request_element() -> dict:
+    """JSON-RPC 2.0's answer to an invalid batch element (id null: unknown)."""
+    return {"jsonrpc": "2.0", "id": None,
+            "error": {"code": INVALID_REQUEST_CODE,
+                      "message": "Invalid Request: batch elements must be JSON-RPC objects"}}
+
+
+def _json_type(value: object) -> str:
+    if isinstance(value, dict):
+        return "object"
+    if isinstance(value, list):
+        return "array"
+    if isinstance(value, bool):  # before int: bool is an int in Python
+        return "boolean"
+    if isinstance(value, (int, float)):
+        return "number"
+    if isinstance(value, str):
+        return "string"
+    return "null"
+
+
+def _strongest(actions: Sequence[str]) -> str:
+    """The strongest ELEMENT action: BLOCK > REDACT > ALLOW — never decide(all
+    hits), which would read two one-rule REDACT elements as a BLOCK that
+    withheld nothing (owner decision, Dec 2)."""
+    if BLOCK in actions:
+        return BLOCK
+    return REDACT if REDACT in actions else ALLOW
+
+
+def _overall_enforced(labels: Sequence[str]) -> str | None:
+    """One label for a record that summarises several elements: what was DONE."""
+    if any(label in _WITHHOLD_LABELS for label in labels):
+        return "blocked"
+    if any(label in _REDACT_LABELS for label in labels):
+        return "redacted"
+    return "replaced-invalid" if "replaced-invalid" in labels else None
+
+
+def _overall_request_enforced(labels: Sequence[str]) -> str | None:
+    """Request-side summary keeps the C2S labels (blocked-request, quarantined),
+    not the S2C 'blocked' umbrella: the record says what the request boundary did."""
+    if "quarantined" in labels:
+        return "quarantined"
+    if "blocked-request" in labels:
+        return "blocked-request"
+    if "replaced-invalid" in labels:
+        return "replaced-invalid"
+    return None
+
+
+@dataclass
+class _PendingBatch:
+    """A REDUCED request batch (enforce, C1): the local replies for the elements
+    that never reached the server, HELD until every forwarded request has been
+    answered, so the agent gets ONE valid response array per batch. Ids are
+    `_id_key` keys (A2); raw ids are kept only for the shutdown record."""
+
+    id: int
+    synthetic: list[dict]
+    synthetic_actions: list[str]
+    awaited: dict[tuple[str, object], object] = field(default_factory=dict)  # key -> raw id
+    received: list[dict] = field(default_factory=list)
+    received_actions: list[str] = field(default_factory=list)
+
+
+@dataclass
+class _RequestDecision:
+    """What the C2S pump does with one agent line (C1). A single frame: exactly
+    today's behaviour — `replies` is one synthetic error on BLOCK and nothing is
+    forwarded, else the untouched line. A reduced batch: the local replies are
+    NOT sent as separate messages; `forward` carries the remaining elements and
+    a pending-batch record holds the rest until the server has answered."""
+
+    verdict: dict | None
+    replies: list[str]
+    forward: str | None
 
 
 def _quarantined_stub(name: str) -> dict:
@@ -562,6 +656,15 @@ class Proxy:
         # tools quarantined in enforce mode after a redefinition — a call
         # to one is BLOCKED request-side for the rest of the session.
         self._quarantined_tools: set[str] = set()
+        # C1: reduced request batches (enforce) wait for every forwarded id to be
+        # answered before ONE response array reaches the agent. `_id_batch` maps a
+        # forwarded element's _id_key to its batch; `_outbox` holds agent-bound
+        # messages produced while holding a server line (immediates + completed
+        # arrays), as (line, batch_id_for_trace_or_None).
+        self._pending_batches: dict[int, _PendingBatch] = {}
+        self._id_batch: dict[tuple[str, object], int] = {}
+        self._outbox: list[tuple[str, int | None]] = []
+        self._batch_seq = 0
         self.recorder: TraceRecorder | None = None  # bound in run()
 
     # -- lifecycle ---------------------------------------------------------
@@ -639,21 +742,26 @@ class Proxy:
         """Agent -> server. When the agent hangs up, we hang up on the child."""
         try:
             for line in sys.stdin:
-                verdict, block_line = self._inspect_request(line)
+                decision = self._inspect_requests(line)
+                forwarded = (decision.forward
+                             if decision.forward is not None and decision.forward != line
+                             else None)
                 if self.recorder:
-                    self.recorder.frame("C2S", line, verdict=verdict)
+                    self.recorder.frame("C2S", line, verdict=decision.verdict,
+                                        forwarded=forwarded)
                 self._bump_frames()
-                if block_line is not None:
-                    # Policy BLOCK (enforce mode): the request NEVER reaches
-                    # the child; the agent gets a protocol-correct tool error.
+                # Local replies are protocol messages to the agent (a blocked
+                # single request, or a batch answered locally in one array).
+                for reply in decision.replies:
                     with self._stdout_lock:
-                        sys.stdout.write(block_line)
+                        sys.stdout.write(reply)
                         sys.stdout.flush()
+                if decision.forward is None:
                     continue
-                self._note_tool_call(line)
+                self._note_tool_call(decision.forward)
                 if not self._shutting_down.is_set():
                     assert child.stdin is not None
-                    child.stdin.write(line)
+                    child.stdin.write(decision.forward)
                     child.stdin.flush()
         except (ValueError, OSError):
             pass  # streams close during shutdown — expected, not an error
@@ -666,12 +774,20 @@ class Proxy:
             assert child.stdout is not None
             for line in child.stdout:
                 verdict, out_line = self._process_response(line)
-                forwarded = out_line if out_line != line else None
+                forwarded = (out_line
+                             if out_line is not None and out_line != line
+                             else None)
                 if self.recorder:
                     self.recorder.frame("S2C", line, verdict=verdict, forwarded=forwarded)
                 self._bump_frames()
+                outgoing = self._drain_outbox()
                 with self._stdout_lock:
-                    sys.stdout.write(out_line)  # enforce may rewrite; trace keeps the original
+                    if out_line is not None:
+                        sys.stdout.write(out_line)  # enforce may rewrite; trace keeps the original
+                    for out, batch_id in outgoing:
+                        if batch_id is not None and self.recorder:
+                            self.recorder.batch_reply(out, batch_id)
+                        sys.stdout.write(out)
                     sys.stdout.flush()
         except (ValueError, OSError):
             pass
@@ -694,6 +810,154 @@ class Proxy:
     # -- monitor-mode scanning (M2) ----------------------------------------
 
     # -- request-side policy (M3) -------------------------------------------
+
+    # -- C1: batched requests (JSON-RPC 2.0) --------------------------------
+
+    def _inspect_requests(self, line: str) -> _RequestDecision:
+        """C1 entry point for the C2S pump: one frame OR a JSON-RPC batch.
+
+        Single frames keep `_inspect_request`'s exact contract (a BLOCK returns
+        the synthetic error line, otherwise the line is forwarded untouched).
+        A JSON ARRAY is a batch: each object element is inspected on its own and
+        in enforce a reduced batch's local replies are HELD in a `_PendingBatch`
+        until the server has answered every forwarded element, so the agent gets
+        ONE protocol-valid response array. Non-object elements are invalid and
+        answered locally with the spec's -32600 Invalid Request error.
+        """
+        if self.mode == "passthrough":
+            return _RequestDecision(None, [], line)
+        try:
+            doc = json.loads(line)
+        except (json.JSONDecodeError, ValueError):
+            return _RequestDecision(None, [], line)
+        if isinstance(doc, list):
+            return self._inspect_batch(doc, line)
+        verdict, block_line = self._inspect_request(line)
+        if block_line is not None:
+            return _RequestDecision(verdict, [block_line], None)
+        return _RequestDecision(verdict, [], line)
+
+    def _inspect_batch(self, docs: list[Any], line: str) -> _RequestDecision:
+        if not docs:
+            return _RequestDecision(None, [], line)
+        summaries: list[dict] = []
+        all_hits: list[dict] = []
+        all_redactions: list[dict] = []
+        actions: list[str] = []
+        forwarded: list[Any] = []
+        local: list[dict] = []
+        local_actions: list[str] = []
+        scanned_chars = 0
+        truncated = False
+        dropped = False
+
+        for index, element in enumerate(docs):
+            if not isinstance(element, dict):
+                if self.mode == "enforce":
+                    dropped = True
+                v = scan(element) if isinstance(element, str) else None
+                if v is not None and v.truncated:
+                    v = _fail_closed(v, len(element))
+                action = v.action if v is not None else ALLOW
+                sc = v.scanned_chars if v is not None else 0
+                tr = bool(v.truncated) if v is not None else False
+                if v is not None:
+                    all_hits.extend({**h.to_json(), "element": index} for h in v.hits)
+                    all_redactions.extend({**r.to_json(), "element": index}
+                                          for r in v.redactions)
+                summary: dict[str, Any] = {
+                    "index": index, "type": _json_type(element), "id": None,
+                    "action": action, "invalid": True,
+                }
+                if self.mode == "enforce":
+                    summary["enforced"] = "replaced-invalid"
+                    local.append(_invalid_request_element())
+                    local_actions.append(action)
+                summary["scanned_chars"] = sc
+                summary["truncated"] = tr
+                summaries.append(summary)
+                actions.append(action)
+                scanned_chars += sc
+                truncated = truncated or tr
+                continue
+
+            element_line = json.dumps(element, ensure_ascii=False) + "\n"
+            verdict, block_line = self._inspect_request(element_line)
+            if verdict is not None:
+                action = verdict["action"]
+                sc = int(verdict.get("scanned_chars", 0))
+                tr = bool(verdict.get("truncated", False))
+                all_hits.extend({**h, "element": index} for h in verdict.get("hits", []))
+                all_redactions.extend({**r, "element": index}
+                                      for r in verdict.get("redactions", []))
+                enforced = verdict.get("enforced")
+            else:
+                action, sc, tr, enforced = ALLOW, 0, False, None
+            summary = {
+                "index": index, "type": "object", "id": element.get("id"),
+                "action": action, "invalid": False,
+            }
+            if enforced:
+                summary["enforced"] = enforced
+            summary["scanned_chars"] = sc
+            summary["truncated"] = tr
+            summaries.append(summary)
+            actions.append(action)
+            scanned_chars += sc
+            truncated = truncated or tr
+
+            if self.mode == "enforce" and block_line is not None:
+                dropped = True
+                local.append(json.loads(block_line))
+                local_actions.append(action)
+            else:
+                forwarded.append(element)
+
+        verdict = {
+            "action": _strongest(actions),
+            "engine": ENGINE,
+            "scanned_chars": scanned_chars,
+            "truncated": truncated,
+            "hits": all_hits,
+            "redactions": all_redactions,
+            "elements": summaries,
+        }
+        if self.mode != "enforce":
+            return _RequestDecision(verdict, [], line)
+
+        labels = [s["enforced"] for s in summaries if "enforced" in s]
+        enforced_overall = _overall_request_enforced(labels)
+        if enforced_overall:
+            verdict["enforced"] = enforced_overall
+
+        if not dropped:
+            return _RequestDecision(verdict, [], line)
+
+        if not forwarded:
+            return _RequestDecision(
+                verdict, [json.dumps(local, ensure_ascii=False) + "\n"], None)
+
+        forward_line = json.dumps(forwarded, ensure_ascii=False) + "\n"
+        awaited: list[tuple[tuple[str, object], object]] = []
+        for element in forwarded:
+            if isinstance(element, dict) and element.get("id") is not None:
+                rid = element["id"]
+                awaited.append((_id_key(rid), rid))
+        if not awaited:
+            # Only notifications left to forward: nothing to hold answers for.
+            return _RequestDecision(
+                verdict, [json.dumps(local, ensure_ascii=False) + "\n"], forward_line)
+
+        self._batch_seq += 1
+        batch_id = self._batch_seq
+        batch = _PendingBatch(id=batch_id, synthetic=local,
+                              synthetic_actions=local_actions)
+        for key, raw_id in awaited:
+            batch.awaited[key] = raw_id
+            self._id_batch.setdefault(key, batch_id)
+        self._pending_batches[batch_id] = batch
+        verdict["batch"] = batch_id
+        return _RequestDecision(verdict, [], forward_line)
 
     def _inspect_request(self, line: str) -> tuple[dict | None, str | None]:
         """Check a C2S tools/call request against the policy.
@@ -772,7 +1036,8 @@ class Proxy:
         """Remember tools/call AND tools/list request ids for response scans.
 
         Cheap best-effort parse; skipped entirely in passthrough mode so
-        M1 keeps its zero-added-work promise.
+        M1 keeps its zero-added-work promise. A JSON ARRAY (batch) has its
+        object elements noted exactly as single frames would be (C1).
         """
         if self.mode == "passthrough":
             return
@@ -780,23 +1045,28 @@ class Proxy:
             doc = json.loads(line)
         except (json.JSONDecodeError, ValueError):
             return
-        if not isinstance(doc, dict) or "id" not in doc:
-            return
-        method = doc.get("method")
-        if method == "tools/call":
-            self._pending_calls.add(_id_key(doc["id"]))
-        elif method == "tools/list":
-            self._pending_listings.add(_id_key(doc["id"]))
+        elements = doc if isinstance(doc, list) else [doc]
+        for element in elements:
+            if not isinstance(element, dict) or "id" not in element:
+                continue
+            method = element.get("method")
+            if method == "tools/call":
+                self._pending_calls.add(_id_key(element["id"]))
+            elif method == "tools/list":
+                self._pending_listings.add(_id_key(element["id"]))
 
     def _scan_response(self, line: str) -> dict | None:
         """Scan a tools/call response, verdict only (kept for tests/readers)."""
         data, _out = self._process_response(line)
         return data
 
-    def _process_response(self, line: str) -> tuple[dict | None, str]:
+    def _process_response(self, line: str) -> tuple[dict | None, str | None]:
         """Scan a tracked tools/call response; decide what to forward.
 
-        Returns (verdict_json_or_None, line_to_forward).
+        Returns (verdict_json_or_None, line_to_forward_or_None). None means
+        NOTHING goes to the agent for this server line right now: an awaited
+        element is held inside a pending request batch (C1), anything
+        agent-bound is queued in the outbox.
 
         monitor: forward unchanged, verdict recorded (M2 promise).
         enforce (M3): BLOCK -> synthetic tool error replaces the frame;
@@ -810,6 +1080,8 @@ class Proxy:
             doc = json.loads(line)
         except (json.JSONDecodeError, ValueError):
             return None, line
+        if isinstance(doc, list):
+            return self._process_server_line(doc, line)
         if not isinstance(doc, dict):
             return None, line
         rid = doc.get("id")
@@ -818,6 +1090,9 @@ class Proxy:
         # Correlate through a hashable key, never the raw (attacker-chosen) id:
         # a list/dict id must not crash the lookup, and `true` must not alias 1.
         key = _id_key(rid)
+        batch_id = self._id_batch.get(key)
+        if batch_id is not None and batch_id in self._pending_batches:
+            return self._process_server_line([doc], line, single=True)
         if key in self._pending_listings:
             self._pending_listings.discard(key)
             return self._process_tools_list(doc, line)
@@ -825,6 +1100,231 @@ class Proxy:
             return None, line
         self._pending_calls.discard(key)
         return self._process_tool_result(doc, line)
+
+    # -- C1: S2C batches and held batch replies -----------------------------
+
+    def _serve_doc(self, doc: dict, element_line: str) -> tuple[dict | None, str | None, bool]:
+        """Process one object element exactly as a single frame would be.
+
+        Returns (verdict_json, out_line, was_tracked). `was_tracked` is True
+        when the id belonged to`_pending_calls` / `_pending_listings`.
+        """
+        rid = doc.get("id")
+        if rid is None:
+            data, out = self._process_notification(doc, element_line)
+            return data, out, False
+        key = _id_key(rid)
+        if key in self._pending_listings:
+            self._pending_listings.discard(key)
+            data, out = self._process_tools_list(doc, element_line)
+            return data, out, True
+        if key in self._pending_calls:
+            self._pending_calls.discard(key)
+            data, out = self._process_tool_result(doc, element_line)
+            return data, out, True
+        return None, element_line, False
+
+    @staticmethod
+    def _summary_fields(data: dict | None) -> tuple[str, int, bool, str | None]:
+        if not data:
+            return ALLOW, 0, False, None
+        enforced = data.get("enforced")
+        return (
+            str(data.get("action", ALLOW)),
+            int(data.get("scanned_chars", 0) or 0),
+            bool(data.get("truncated", False)),
+            str(enforced) if enforced is not None else None,
+        )
+
+    @staticmethod
+    def _element_summary(index: int, kind: str, rid: object, action: str,
+                         invalid: bool, enforced: str | None,
+                         scanned_chars: int, truncated: bool) -> dict[str, Any]:
+        summary: dict[str, Any] = {
+            "index": index, "type": kind, "id": rid,
+            "action": action, "invalid": invalid,
+        }
+        if enforced:
+            summary["enforced"] = enforced
+        summary["scanned_chars"] = scanned_chars
+        summary["truncated"] = truncated
+        return summary
+
+    def _process_server_line(self, docs: list[Any], line: str,
+                             single: bool = False) -> tuple[dict | None, str | None]:
+        """C1: a JSON-RPC server line that is an array (a batch), or a single
+        response whose id is awaited by a pending request batch.
+
+        Held mode (some element's id is awaited by a pending request batch):
+        awaited elements are inspected per element and HELD inside their batch
+        until every forwarded id is answered; nothing else in the line is
+        merged into the combined reply. An unsolicited response or a
+        notification leaves as its OWN single message, an invalid element as
+        its own -32600 message, in element order before completed arrays.
+        Returns out_line=None (the pump drains the outbox).
+
+        Ordinary mode: per-element verdict + enforcement, the array shape
+        survives; a clean batch is byte-identical. Invalid (non-object)
+        elements are recorded and, in enforce, replaced by -32600.
+        """
+        held = False
+        for element in docs:
+            if not isinstance(element, dict) or element.get("id") is None:
+                continue
+            key = _id_key(element["id"])
+            batch_id = self._id_batch.get(key)
+            if batch_id is not None and batch_id in self._pending_batches:
+                held = True
+                break
+
+        summaries: list[dict] = []
+        all_hits: list[dict] = []
+        all_redactions: list[dict] = []
+        actions: list[str] = []
+        output: list[Any] = []
+        immediates: list[str] = []
+        completed: list[tuple[str, int | None]] = []
+        touched: set[int] = set()
+        scanned_chars = 0
+        truncated = False
+        changed = False
+
+        for index, element in enumerate(docs):
+            element_line = line if single else json.dumps(element, ensure_ascii=False) + "\n"
+            if not isinstance(element, dict):
+                v = scan(element) if isinstance(element, str) else None
+                if v is not None and v.truncated:
+                    v = _fail_closed(v, len(element))
+                action = v.action if v is not None else ALLOW
+                sc = v.scanned_chars if v is not None else 0
+                tr = bool(v.truncated) if v is not None else False
+                if v is not None:
+                    all_hits.extend({**h.to_json(), "element": index} for h in v.hits)
+                    all_redactions.extend({**r.to_json(), "element": index}
+                                          for r in v.redactions)
+                enforced = "replaced-invalid" if self.mode == "enforce" else None
+                summaries.append(self._element_summary(
+                    index, _json_type(element), None, action, True, enforced, sc, tr))
+                actions.append(action)
+                scanned_chars += sc
+                truncated = truncated or tr
+                if self.mode == "enforce":
+                    replacement = _invalid_request_element()
+                    if held:
+                        immediates.append(json.dumps(replacement, ensure_ascii=False) + "\n")
+                    else:
+                        output.append(replacement)
+                        changed = True
+                continue
+
+            rid = element.get("id")
+            if rid is None:
+                data, note_out = self._process_notification(element, element_line)
+                if data is not None:
+                    action, sc, tr, enforced = self._summary_fields(data)
+                    summaries.append(self._element_summary(
+                        index, "object", None, action, False, enforced, sc, tr))
+                    actions.append(action)
+                    scanned_chars += sc
+                    truncated = truncated or tr
+                    all_hits.extend({**h, "element": index} for h in data.get("hits", []))
+                if held:
+                    immediates.append(note_out if note_out is not None else element_line)
+                else:
+                    output.append(element)
+                continue
+
+            key = _id_key(rid)
+            batch_id = self._id_batch.get(key)
+            batch = self._pending_batches.get(batch_id) if batch_id is not None else None
+            if batch is not None and key in batch.awaited:
+                data, held_out, _tracked = self._serve_doc(element, element_line)
+                batch.awaited.pop(key, None)
+                if self._id_batch.get(key) == batch.id:
+                    del self._id_batch[key]
+                received = json.loads(held_out) if held_out is not None else element
+                batch.received.append(received)
+                action, sc, tr, enforced = self._summary_fields(data)
+                batch.received_actions.append(action)
+                summaries.append(self._element_summary(
+                    index, "object", rid, action, False, enforced, sc, tr))
+                actions.append(action)
+                scanned_chars += sc
+                truncated = truncated or tr
+                if data is not None:
+                    all_hits.extend({**h, "element": index} for h in data.get("hits", []))
+                    all_redactions.extend({**r, "element": index}
+                                          for r in data.get("redactions", []))
+                touched.add(batch.id)
+                if not batch.awaited:
+                    del self._pending_batches[batch.id]
+                    combined = json.dumps(batch.synthetic + batch.received,
+                                          ensure_ascii=False) + "\n"
+                    completed.append((combined, batch.id))
+                continue
+
+            data, proc_out, tracked = self._serve_doc(element, element_line)
+            if data is None and not tracked:
+                if held:
+                    immediates.append(element_line)
+                else:
+                    output.append(element)
+                continue
+            action, sc, tr, enforced = self._summary_fields(data)
+            summaries.append(self._element_summary(
+                index, "object", rid, action, False, enforced, sc, tr))
+            actions.append(action)
+            scanned_chars += sc
+            truncated = truncated or tr
+            if data is not None:
+                all_hits.extend({**h, "element": index} for h in data.get("hits", []))
+                all_redactions.extend({**r, "element": index}
+                                      for r in data.get("redactions", []))
+            if held:
+                immediates.append(proc_out if proc_out is not None and proc_out != element_line
+                                  else element_line)
+            elif self.mode == "enforce" and proc_out is not None and proc_out != element_line:
+                output.append(json.loads(proc_out))
+                changed = True
+            else:
+                output.append(element)
+
+        if not summaries:
+            return None, line
+
+        verdict: dict[str, Any] = {
+            "action": _strongest(actions),
+            "engine": ENGINE,
+            "scanned_chars": scanned_chars,
+            "truncated": truncated,
+            "hits": all_hits,
+            "redactions": all_redactions,
+            "elements": summaries,
+        }
+        if self.mode == "enforce":
+            labels = [str(s["enforced"]) for s in summaries if "enforced" in s]
+            enforced_overall = _overall_enforced(labels)
+            if enforced_overall is not None:
+                verdict["enforced"] = enforced_overall
+        if held:
+            if len(touched) == 1:
+                verdict["batch"] = next(iter(touched))
+            self._outbox.extend((ln, None) for ln in immediates)
+            self._outbox.extend(completed)
+            return verdict, None
+        out_line = line
+        if self.mode == "enforce" and changed:
+            out_line = json.dumps(output, ensure_ascii=False) + "\n"
+        return verdict, out_line
+
+    def _take_outgoing(self) -> list[str]:
+        """Take queued agent-bound lines (immediates + completed batch arrays)."""
+        return [line for line, _batch_id in self._drain_outbox()]
+
+    def _drain_outbox(self) -> list[tuple[str, int | None]]:
+        items = self._outbox
+        self._outbox = []
+        return items
 
     def _process_tool_result(self, doc: dict, line: str) -> tuple[dict | None, str]:
         """Scan and enforce ONE tools/call response — every string VALUE it carries.
@@ -1062,6 +1562,26 @@ class Proxy:
         if self._shutting_down.is_set():
             return
         self._shutting_down.set()
+        # C1: an unanswered request batch is dropped, never partially emitted;
+        # its local replies were held for a combined array that cannot complete.
+        pending = list(self._pending_batches.values())
+        self._pending_batches.clear()
+        self._id_batch.clear()
+        self._outbox.clear()
+        if pending:
+            rec = self.recorder
+            temporary = None
+            if rec is None:
+                # Unit-level Proxy without run(): still leave the shutdown
+                # record in the configured trace file.
+                temporary = TraceRecorder(self.trace_path, mask_secrets=self.mask_secrets)
+                rec = temporary
+            try:
+                for batch in pending:
+                    rec.batch_incomplete(batch.id, list(batch.awaited.values()))
+            finally:
+                if temporary is not None:
+                    temporary.close()
         child = self._child
         if child is None or child.poll() is not None:
             return

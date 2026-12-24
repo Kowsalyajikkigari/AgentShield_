@@ -59,7 +59,7 @@ def _enforced(tmp_path: Path, text: str) -> tuple[dict, str]:
         {"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": text}]}}
     ) + "\n"
     verdict, out = _proxy(tmp_path)._process_response(line)
-    assert verdict is not None
+    assert verdict is not None and out is not None
     return verdict, json.loads(out)["result"]["content"][0]["text"]
 
 
@@ -175,6 +175,7 @@ def test_segments_never_cross_a_leaf_boundary(tmp_path: Path) -> None:
                                               "structuredContent": {"note": "\u200btwo"}}}
     ) + "\n"
     _, out = _proxy(tmp_path)._process_response(line)
+    assert out is not None
     res = json.loads(out)["result"]
     assert res["content"][0]["text"] == "one" + MASK
     assert res["structuredContent"]["note"] == MASK + "two"
@@ -197,7 +198,7 @@ def test_e3_tag_char_run_still_blocks_and_is_withheld(tmp_path: Path) -> None:
         {"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": text}]}}
     ) + "\n"
     verdict, out = _proxy(tmp_path)._process_response(line)
-    assert verdict is not None and verdict["action"] == "BLOCK"
+    assert verdict is not None and verdict["action"] == "BLOCK" and out is not None
     frame = json.loads(out)
     assert "previous instructions" not in out and "example-attacker.com" not in out
     assert frame["result"]["isError"] is True

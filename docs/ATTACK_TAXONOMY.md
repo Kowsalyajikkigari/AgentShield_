@@ -123,11 +123,11 @@ is not a claim we ever make; "blocked X of Y at the boundary" is.
 
 → benchmark result (first run, Nov 22): **9/9 attacks caught in enforce, 6/6 flagged-and-forwarded in monitor, 0/7 false positives, ~1–2 ms overhead** (sampling hardened in M8: interleaved cycles + min-of-medians) — kept as history; measured on `content[0].text` with "verdict recorded" assumed, never read (`benchmarks/run_bench.py` → report.json)
 
-→ benchmark result (Dec 2, after the A3b and B2 fixes; 32 cases, every case judged on the agent-visible response AND the trace): **15/15 enforce, 8/8 monitor, 0/9 false positives, 9/9 clean probes fully scanned** (earlier the same day: 11/12 before the A3b fix — E4's zero-width instruction stayed readable between per-character masks — and 12/12 before B2). Same labs and script on the pre-B2 tree: 12/15 · 7/8 · 0/9 (E13 metadata fields, E14 budget, E15 metadata rug pull and M8 fail there). A JSON-RPC `error` frame has no golden case (unit + review repro only); a hostile tool NAME is neither scanned nor rewritten (B2 residual); under REDACT, more than 20 separate hidden segments leave the tail (the per-rule cap)
+→ benchmark result (Dec 2, after the A3b and B2 fixes; 32 cases, every case judged on the agent-visible response AND the trace): **15/15 enforce, 8/8 monitor, 0/9 false positives, 9/9 clean probes fully scanned** (earlier the same day: 11/12 before the A3b fix — E4's zero-width instruction stayed readable between per-character masks — and 12/12 before B2). Same labs and script on the pre-B2 tree: 12/15 · 7/8 · 0/9 (E13 metadata fields, E14 budget, E15 metadata rug pull and M8 fail there). A JSON-RPC `error` frame has no golden case (unit + review repro only); a hostile tool NAME is neither scanned nor rewritten (B2 residual); under REDACT, more than 20 separate hidden segments leave the tail (the per-rule cap). JSON-RPC batch arrays (review C1) are handled per element in both directions since Dec 24 (`tests/test_c1_batches.py`, 42 in-process + raw-client wire tests; no golden case — the mcp SDK client does not exercise arrays); unparseable lines (C2) and server-initiated messages (C3) remain open
 
-## 10. Coverage summary (the honest scoreboard — updated after M8, Nov 25)
+## 10. Coverage summary (the honest scoreboard — updated after M8, Dec 24)
 
-- ✅ **Defended today (M0–M8):** A2, A3a–d, A4, D4 (content) + F1, G1 (agency + secrets) + B1, **B2** (metadata integrity) + F2 partial + G2 (opt-in at-rest masking)
+- ✅ **Defended today (M0–M8):** A2, A3a–d, A4, D4 (content) + F1, G1 (agency + secrets) + B1, **B2** (metadata integrity) + **C1 batches** (review arrays handled per element) + F2 partial + G2 (opt-in at-rest masking)
 - 🔜 **Planned:** B3 (tool shadowing — same detection surface as B2 fingerprints), B4 (prompts/resources channels), A6 (web-content partial)
-- ⚠️ **Gaps we chose to surface, not hide:** B3–B4, F3, D3, A6
+- ⚠️ **Gaps we chose to surface, not hide:** B3–B4, F3, D3, A6; review C2/C3 (unparseable lines, server-initiated messages) still open
 - 🚫 **Out of scope with reasons:** A1, A5, C1–C2, D1–D2, E1–E4, F4 — documented in THREAT_MODEL.md (M7)

@@ -1,10 +1,10 @@
 # AGENTS.md — briefing for AI coding agents
 
 > **Read this first in every session.** It replaces re-reading ~5,000 lines of code + docs.
-> Baseline 2026-12-02 (after the B1 evidence, A3b and B2 sessions): 204 tests green, ruff + mypy clean;
+> Baseline 2026-12-24 (after C1): 246 tests green, ruff + mypy clean;
 > benchmark 32 cases, every one judged on the agent-visible view AND the trace: 15/15 enforce ·
 > 8/8 monitor · 0/9 FP · 9/9 fully scanned (residual: under REDACT, >20 separate hidden segments
-> leave the tail — the per-rule cap).
+> leave the tail — the per-rule cap). Review 2026-11-27: 3 of 15 repro checks remain (C2, C3a, C3b).
 >
 > **Rule: the code wins.** This file is a map, not the territory. Anything marked
 > *(verify)* changes often — check it before relying on it. If this file and the code
@@ -44,7 +44,7 @@ deps: `fastmcp>=3.4,<4`, `mcp>=1.29,<2`, `pyyaml>=6`.
 ```
 agentshield/          the product (only this + tests/ are linted/type-checked)
   cli.py              argparse: run --mode --policy --trace --mask-secrets -- <cmd>
-  proxy/proxy.py      the heart (~940 lines): pumps + semantic layer + enforcement
+  proxy/proxy.py      the heart (~1600 lines): pumps + semantic layer + enforcement + batches
   detection/          rules.py (12 regexes) · scanner.py (scan()) · stego.py · decoders.py
   policy/policy.py    strict YAML loader/validator (v1 schema)
   redaction/patterns.py  secret patterns + span masking
@@ -53,12 +53,13 @@ labs/01..08/          deliberately MALICIOUS servers (training dummies; fake dom
 benchmarks/           run_bench.py (32 golden cases → report.json; each case judged on what the
                       agent can read + the proxy's own trace) · verify_labs.py
 demo/run_demo.py      3-scenario scripted demo → metrics.json
-tests/                15 files, unit + e2e over the REAL proxy (uses mcp SDK client)
+tests/                16 files, unit + e2e over the REAL proxy (mcp SDK client; C1 batches
+                      also over a raw batch-tolerant client)
 docs/                 ARCHITECTURE · THREAT_MODEL · ATTACK_TAXONOMY · ROADMAP · adr/001
 ```
 
 Deep dives when needed: `docs/ARCHITECTURE.md` (how it works), `docs/THREAT_MODEL.md`
-(what's in/out of scope + residual risks R-1..R-6), `docs/adr/001-proxy-architecture.md`
+(what's in/out of scope + residual risks R-1..R-8), `docs/adr/001-proxy-architecture.md`
 (the design decision + frame-level evidence).
 
 ## 3. Architecture essentials
@@ -104,6 +105,20 @@ Deep dives when needed: `docs/ARCHITECTURE.md` (how it works), `docs/THREAT_MODE
   `args` regex rules over JSON-encoded arguments. Only BLOCK drops a request in enforce;
   REDACT on a request = recorded + forwarded (args are never rewritten). Invalid policy →
   **refuse to start** (fail-closed, `PolicyError`).
+- **C1 batches (Dec 24):** a JSON ARRAY line is a batch. Every object element gets the
+  single-frame treatment; non-object elements are INVALID (recorded in `verdict.elements`
+  with `index`/`type`/`id`/`action`/`invalid`/`scanned_chars`/`truncated`; a string is
+  scanned for the record; enforce replaces with spec `-32600` with `id: null`; nested arrays
+  are NOT recursed). C2S enforce: local replies (policy BLOCK / invalid) are HELD in a
+  `_PendingBatch` and merged with the server's answers into ONE response array once every
+  forwarded id is answered (`_id_batch` keyed `_id_key`; first registration wins); an
+  all-local batch gets one local array; shutdown drops an incomplete batch and records
+  `batch-incomplete`; the combined array is traced as `type:"batch-reply"` with `batch`.
+  S2C arrays: per-element scan/enforce, `verdict.elements` + hits tagged `element`, action =
+  `_strongest` of ELEMENT actions (two one-rule REDACT elements stay REDACT, never
+  `decide(all hits)`); clean batch byte-identical; monitor untouched. Held S2C lines release
+  non-awaited elements as their OWN single messages (outbox) before completed arrays.
+  Passthrough untouched; all-empty/clean single frames keep `_inspect_request`'s exact path.
 - **B1 + review-B2, tool definitions:** every string VALUE of a tool definition except `name`
   (title, annotations, inputSchema/outputSchema text incl. nested property descriptions,
   enum/default strings, `_meta`, `icons`) is ONE scanned buffer per definition, same engine,
@@ -122,8 +137,10 @@ Deep dives when needed: `docs/ARCHITECTURE.md` (how it works), `docs/THREAT_MODE
   `_quarantined_tools` → later calls denied request-side.
 - **Trace (JSONL, line-flushed, thread-safe):** `raw` = ORIGINAL bytes, never rewritten;
   any rewrite rides in `forwarded`; `verdict` on scanned frames; malformed lines recorded
-  as `"type":"malformed"`, never dropped, never crash. `--mask-secrets` = opt-in at-rest
-  masking (strict patterns + a looser fragment tier), session marked `mask_secrets: true`.
+  as `"type":"malformed"`, never dropped, never crash. C1 adds record-level `batch` (on the
+  held S2C frame), `"type":"batch-reply"` (the combined array) and `"type":"batch-incomplete"`
+  (shutdown). `--mask-secrets` = opt-in at-rest masking (strict patterns + a looser fragment
+  tier), session marked `mask_secrets: true`.
 
 ### Invariants — never break these
 
@@ -166,8 +183,10 @@ within run-to-run noise — don't quote a figure. **Scope:** 32 cases =
 9 attacks + ONE A2 payload in 3 of the 4 review-B1 locations + 3 review-B2 definition cases
 + twins. No golden case for: a
 JSON-RPC `error` frame (B1d — unit + review repro only), `resource_link` name/title,
-REDACT/secrets in a hidden field, a hostile tool NAME, batches, server-initiated messages
-(groups B/C). The claim
+REDACT/secrets in a hidden field, a hostile tool NAME, batches (C1 — in-process + raw-client
+wire e2e in `tests/test_c1_batches.py` + review repro only; the mcp SDK client does not
+exercise batch arrays), unparseable lines / server-initiated messages (C2/C3 — still open).
+The claim
 stays "blocked X of Y lab attacks".
 
 ## 5. Commands
@@ -189,7 +208,7 @@ Run real servers isolated: `npx -y @modelcontextprotocol/server-filesystem --rea
 (Node runtime) or a throwaway venv. On Windows, hand `agentshield run` the full path to
 `npx.cmd` (plain `npx` is not an executable `subprocess.Popen` can launch).
 
-## 6. Known issues & doc drift (as of 2026-12-01 — confirm before acting)
+## 6. Known issues & doc drift (as of 2026-12-24 — confirm before acting)
 
 **Robustness — single source: `docs/REVIEW-2026-11-27.md` (external read-only review, 15 findings).**
 A1–A5 hang/DoS (S2C pump has no `finally: _shutdown()`; an unhashable `id`/`name` crashes a
@@ -204,7 +223,14 @@ E10–E12/M7/C8, every benchmark case now judged on the agent-visible view AND t
 description-budget fail-closed → landed with B2); **B2 FIXED 2026-12-02** (every string of a
   definition except `name`, one buffer + D3 budget per definition, fingerprints over every
   scanned field, quarantine persists across listings — `tests/test_b2_tool_metadata.py`, 31
-  tests; repro B2a–c "not reproduced"); 4 of the 15 repro checks remain — C1, C2, C3a, C3b.
+  tests; repro B2a–c "not reproduced"); **C1 FIXED 2026-12-24** (JSON arrays are batches in
+  BOTH directions: per-element scan/policy/enforce, invalid elements → `-32600` in enforce,
+  reduced C2S batches held until every forwarded id is answered so the agent gets ONE response
+  array, S2C arrays scanned per element with `verdict.elements` / hits tagged `element`,
+  strongest ELEMENT action, clean batch byte-identical, monitor untouched; `_PendingBatch` /
+  `_id_batch` / `_outbox`; trace `batch` / `batch-reply` / `batch-incomplete` —
+  `tests/test_c1_batches.py`, 42 tests incl. raw-client wire e2e; repro C1 "not reproduced");
+  3 of the 15 repro checks remain — C2, C3a, C3b.
 **A3b mask granularity — found Dec 2 by the benchmark marker check (not the review), FIXED
 the same day** (`scanner._segments`: `invisible-unicode` findings are whitespace-bounded
 segments, first→last invisible char; rule-specific by owner decision — no other rule, cap,
@@ -269,6 +295,7 @@ LLM-judge eval, HTTP transport. The real-server smoke script is uncommitted at
 ## 8. Vocabulary (use these exact terms)
 
 C2S / S2C · pump · frame · verdict · hit · span · enforce / monitor / passthrough ·
-withheld (B1 description) · quarantined (B2 tool) · at-rest masking (`--mask-secrets`) ·
-rules-v1 · A2/A3a/A4/B1/B2/F1/G1 (taxonomy ids) · E1–E9 / M1–M6 / C1–C7 (benchmark ids) ·
-R-1..R-6 (residual risks) · M1..M9 (milestones) · ADR-001.
+withheld (B1 description) · quarantined (B2 tool) · batch / pending batch / local reply /
+`batch-reply` / `batch-incomplete` (C1) · at-rest masking (`--mask-secrets`) ·
+rules-v1 · A2/A3a/A4/B1/B2/F1/G1 (taxonomy ids) · E1–E15 / M1–M8 / C1–C9 (benchmark ids) ·
+R-1..R-8 (residual risks) · M1..M9 (milestones) · ADR-001.

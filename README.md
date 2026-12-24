@@ -27,7 +27,7 @@ Real incidents: Google Antigravity, Slack AI exfiltration attacks (2025). Real r
 | 5 | **Record** — full trace of every call; audit any session | ✅ JSONL traces: original bytes + verdicts + forwarded rewrites |
 | 6 | **Benchmark** — attack suite of malicious MCP servers; measured defense rate | ✅ 8 labs, 32 golden cases (trace-checked): **15/15 caught, 0/9 FP** — see scope note for what that does and does not mean |
 
-Also defended: **tool-description poisoning** (B1 + review B2 — every field of a tool definition except its name is scanned with the same engine; an uninspectable definition is withheld whole) and the **rug-pull** (B2 — fingerprints over every scanned field; a redefinition is replaced by a quarantine stub and its calls denied, on every later listing).
+Also defended: **tool-description poisoning** (B1 + review B2 — every field of a tool definition except its name is scanned with the same engine; an uninspectable definition is withheld whole), the **rug-pull** (B2 — fingerprints over every scanned field; a redefinition is replaced by a quarantine stub and its calls denied, on every later listing), and **JSON-RPC batch arrays** (review C1 — every element scanned and policy-checked; invalid elements replaced by `-32600` in enforce; a reduced request batch still gets one valid response array).
 
 ## How it works
 
@@ -114,12 +114,16 @@ definition; mask tokens and invisible characters removed, tag characters decoded
 proxy's own trace; the same labs and script against the pre-B2 tree read 12/15 · 7/8 · 0/9.
 Still NOT a golden case: a JSON-RPC `error` frame (review B1d — unit
 tests + review repro only), `resource_link` name/title, a secret or REDACT payload in a hidden
-field, a hostile tool NAME (never scanned, never rewritten — a documented B2 residual). **One residual, stated plainly:** the `invisible-unicode` rule now reports one segment
+field, a hostile tool NAME (never scanned, never rewritten — a documented B2 residual), JSON-RPC
+batch arrays (review C1 — 42 in-process + raw-client wire e2e tests in `tests/test_c1_batches.py`
++ review repro; the mcp SDK client does not exercise arrays). **One residual, stated plainly:**
+the `invisible-unicode` rule now reports one segment
 per whitespace-bounded run, so a zero-width-joined instruction is masked whole (E4 had
 "passed" since M5 on the criterion "`[REDACTED]` present" while the instruction stayed readable
 between per-character masks) — but the per-rule cap of 20 still counts, so a REDACT verdict with
-more than 20 separate hidden segments leaves segments 21+ readable. Batch arrays and
-server-initiated messages are still being hardened (`docs/REVIEW-2026-11-27.md`, groups B/C).
+more than 20 separate hidden segments leaves segments 21+ readable. Unparseable lines and
+server-initiated messages are still being hardened (`docs/REVIEW-2026-11-27.md` — review C2 and
+C3a/C3b still reproduce; C1 is fixed).
 None of this is comprehensive injection detection — the claim is "blocked X of Y lab attacks
 at this boundary".
 
@@ -131,6 +135,10 @@ at this boundary".
   R-1 in the threat model).
 - stdio transport only; `prompts/` & `resources/` channels are not scanned yet
   (B4); per-server policies only — no cross-server context isolation (F2).
+- Review 2026-11-27 status: A1–A3, A3b, B1, B2 and C1 are fixed; C2 (a line that
+  fails JSON parsing is forwarded in every mode) and C3 (server-initiated requests
+  and ordinary notifications are forwarded unscanned) are still open; A4/A5
+  (unbounded buffering / recorder open mode) are untested.
 - Trace files store original frames **verbatim** by default — including any
   secrets that crossed the wire (R-4). Keep traces local / restrict access, or
   run with `--mask-secrets` to mask AWS/GitHub/JWT/Bearer (and truncated
@@ -141,11 +149,11 @@ at this boundary".
 
 ```
 agentshield/          the product (proxy, detection, policy, redaction, recorder)
-labs/                 deliberately malicious MCP servers (training dummies — all 7 built)
+labs/                 deliberately malicious MCP servers (training dummies — all 8 built)
 benchmarks/           golden-case suite + defense metrics (run_bench.py)
 demo/                 one-command scripted demo (run_demo.py)
 docs/                 ARCHITECTURE · THREAT_MODEL · ATTACK_TAXONOMY · ADRs · ROADMAP
-tests/                unit + integration (118 tests)
+tests/                unit + integration (246 tests)
 ```
 
 ## ⚠️ Ethics

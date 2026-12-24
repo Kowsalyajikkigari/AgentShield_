@@ -118,11 +118,33 @@ class TraceRecorder:
         record["raw"] = raw.rstrip("\r\n")
         if verdict is not None:
             record["verdict"] = verdict
+            if isinstance(verdict, dict) and "batch" in verdict:
+                # C1: a response held for a pending request batch names it.
+                record["batch"] = verdict["batch"]
         if forwarded is not None:
             # enforce mode rewrote the frame; "raw" stays the ORIGINAL
             # bytes (ADR-001) and "forwarded" is what the agent received.
             record["forwarded"] = forwarded.rstrip("\r\n")
         self._emit(record)
+
+    def batch_reply(self, raw: str, batch: int) -> None:
+        """C1: the ONE combined response array the agent received for a batch."""
+        self._emit({
+            "ts": _now_iso(),
+            "dir": "S2C",
+            "type": "batch-reply",
+            "batch": batch,
+            "raw": raw.rstrip("\r\n"),
+        })
+
+    def batch_incomplete(self, batch: int, awaited: list) -> None:
+        """C1: shutdown dropped a request batch that was never fully answered."""
+        self._emit({
+            "ts": _now_iso(),
+            "type": "batch-incomplete",
+            "batch": batch,
+            "awaited": awaited,
+        })
 
     def close(self) -> None:
         with self._lock:

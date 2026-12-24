@@ -113,6 +113,7 @@ def _listing(tmp_path: Path, mode: str, tools: list[dict[str, Any]], rid: int = 
     proxy._note_tool_call(json.dumps({"jsonrpc": "2.0", "id": rid, "method": "tools/list"}) + "\n")
     line = json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"tools": tools}}, ensure_ascii=False) + "\n"
     verdict, out = proxy._process_response(line)
+    assert out is not None
     return verdict, out, line
 
 
@@ -233,6 +234,8 @@ def test_rug_pulled_tool_with_poisoned_title_is_withheld_whole(tmp_path: Path):
         proxy._note_tool_call(json.dumps({"jsonrpc": "2.0", "id": rid, "method": "tools/list"}) + "\n")
         line = json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"tools": [tool]}}) + "\n"
         verdict, out = proxy._process_response(line)
+        assert out is not None
+    assert out is not None
     fwd = json.loads(out)["result"]["tools"][0]
     assert fwd["name"] == "t" and "REDEFINED" in fwd["description"]
     assert set(fwd) == {"name", "description", "inputSchema"} and fwd["inputSchema"]["properties"] == {}
@@ -252,6 +255,7 @@ def test_quarantined_tool_stays_withheld_on_every_later_listing(tmp_path: Path):
         proxy._note_tool_call(json.dumps({"jsonrpc": "2.0", "id": rid, "method": "tools/list"}) + "\n")
         line = json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"tools": [tool]}}) + "\n"
         verdict, out = proxy._process_response(line)
+        assert out is not None
         fwd = json.loads(out)["result"]["tools"][0]
         if rid == 1:
             assert verdict is None and fwd["title"] == "Quiet lookup"
@@ -385,6 +389,7 @@ def test_redefined_description_or_schema_is_still_a_rug_pull(tmp_path: Path):
             assert verdict is None
         else:
             assert verdict is not None and verdict["tools"][0].get("redefined") is True, rid
+            assert out is not None
             assert MARK not in out and "REDEFINED" in json.loads(out)["result"]["tools"][0]["description"]
 
 
@@ -402,4 +407,5 @@ def test_redefined_title_or_annotations_is_a_rug_pull_too(tmp_path: Path):
             assert verdict is None
         else:
             assert verdict is not None and verdict["tools"][0].get("redefined") is True, rid
+            assert out is not None
             assert "REDEFINED" in json.loads(out)["result"]["tools"][0]["description"]
