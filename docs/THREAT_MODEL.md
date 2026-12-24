@@ -101,7 +101,11 @@ append-only trace fix (Dec 24) likewise have no golden case — both are transpo
 invariants, not detection rules — so their evidence is
 `tests/test_a4_bounded_frames.py` (10 in-process + wire e2e tests),
 `tests/test_trace.py` (2 append tests) and the two checks added to the review repro
-(A4/A5 no longer reproduce; **0 of 17 checks remain**).
+(A4/A5 no longer reproduce; **0 of 17 checks remain**). A real-third-party-server smoke
+test (`benchmarks/real_server_smoke.py`, Dec 24) also passed on v0.1.0: the official
+filesystem MCP server behind the shield kept its 10-tool listing intact, clean file reads
+were untouched in monitor and enforce, and a poisoned test file was recorded BLOCK in
+monitor and withheld with a synthetic BLOCK tool error in enforce.
 
 ## 6. STRIDE over our boundary (interview view)
 

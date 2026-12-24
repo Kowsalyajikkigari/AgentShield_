@@ -410,7 +410,14 @@ The benchmark numbers quoted are reproducible via `python benchmarks/run_bench.p
   added under `docs/assets/` and linked from README. Fresh clone (local HEAD):
   `pip install -e ".[dev]"` + demo + 294 tests green on Python 3.10 with
   fastmcp 3.4.17 / mcp 1.30.0 and pytest 9.1.1; secrets-in-history scan found only
-  the repo's fake lab fixtures (`AKIAIOSFODNN7EXAMPLE`, fake JWT).
+  the repo's fake lab fixtures (`AKIAIOSFODNN7EXAMPLE`, fake JWT). Real third-party
+  server smoke test added: `benchmarks/real_server_smoke.py` drives the official
+  `@modelcontextprotocol/server-filesystem` (via `npx`, never installed into project
+  Python) through the shield with the mcp SDK client — handshake + 10-tool
+  `tools/list` intact, clean file read untouched in monitor and enforce, poisoned
+  test file forwarded with BLOCK verdict in monitor and withheld with a synthetic
+  BLOCK tool error in enforce, trace records written; ALL CHECKS PASSED (Dec 24,
+  Node 24 / npx 12 / Python 3.10).
 - detection: `exfil-verb-to-url` false positive — the rule fired on the verb
   ALONE, so ordinary tool text ("Copy this link to invite your team: https://…",
   "Upload your CSV to https://…", "Export … https://…") was BLOCKed at high

@@ -330,14 +330,19 @@ tests + the review repro). Reproduce before fixing; never "fix" what didn't repr
 - Doc drift synced: README test count + "audit" (was "replay"), `PROJECT_SUMMARY.md`
   status/table/resume labels, labs/01 README lab names, `ATTACK_TAXONOMY.md` §2/G2/§10.
 
-**Verified on a REAL third-party server (2026-11-25):** official filesystem server (npm 2.4.0,
-`--read-only`, behind the shield, mcp SDK client) — handshake + `tools/list` intact (10 long
-English descriptions, B1 raised nothing); enforce: 8/10 calls byte-identical, 2 BLOCK
+**Verified on a REAL third-party server (2026-11-25, re-verified 2026-12-24 on the v0.1.0 code):**
+official filesystem server (npm `@modelcontextprotocol/server-filesystem`, `--read-only`,
+behind the shield, mcp SDK client). Dec 24 re-run via `python benchmarks/real_server_smoke.py`
+(Node 24 / npx 12, Python 3.10, mcp client): handshake + `tools/list` intact (10 tools:
+`read_text_file`, `list_directory`, `list_allowed_directories`, …); clean file read untouched
+in monitor AND enforce; poisoned test file forwarded with BLOCK verdict in monitor (trace
+recorded) and withheld with synthetic BLOCK tool error in enforce. Earlier Nov 25 run: 10 long
+English descriptions, B1 raised nothing; enforce 8/10 calls byte-identical, 2 BLOCK
 (README.md, docs/THREAT_MODEL.md — they literally contain `.env` / `[SYSTEM]` / "ignore
 previous instructions": correct shape-detection, wrong intent = the R-1/R-6 story, and why
-monitor mode exists); monitor: 10/10 identical with verdicts recorded. Yesterday's
-`exfil-verb-to-url` would ALSO have blocked CHANGELOG.md + AGENTS.md. `get_file_info` differs
-between ANY two runs (`accessed:` time changes on read) — never read that as a shield rewrite.
+monitor mode exists); monitor 10/10 identical with verdicts recorded. `exfil-verb-to-url`
+also blocked CHANGELOG.md + AGENTS.md. `get_file_info` differs between ANY two runs
+(`accessed:` time changes on read) — never read that as a shield rewrite.
 
 ## 7. Status *(verify against `docs/ROADMAP.md` + `git log`)*
 
@@ -370,8 +375,9 @@ Still binding from Nov 25: the owner drives the tests, runs the real environment
 test, secrets-in-history scan, version → 0.1.0, one solo unaided fresh-clone run (all four
 done by Dec 24 — the owner ran the fresh clone step by step). **No push, tag, publish or public
 repo without the owner's explicit approval**. v0.2 queue: incident report inside the proxy verdict, trace CLI,
-LLM-judge eval, HTTP transport. The real-server smoke script is uncommitted at
-`%TEMP%\agentshield_real\real_server_smoke.py` — move into `benchmarks/` once the owner agrees.
+LLM-judge eval, HTTP transport. The real-server smoke script now lives at
+`benchmarks/real_server_smoke.py` (runs the official filesystem server through the shield with
+the mcp SDK client; `python benchmarks/real_server_smoke.py`, exit 0 = all checks passed).
 
 ## 8. Vocabulary (use these exact terms)
 
