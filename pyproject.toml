@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agentshield"
-version = "0.1.0.dev0"
+version = "0.1.0"
 description = "The security checkpoint between AI agents and their MCP tools — every tool call inspected, policy-checked, redacted, recorded."
 readme = "README.md"
 requires-python = ">=3.10"

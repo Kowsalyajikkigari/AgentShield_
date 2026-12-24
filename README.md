@@ -71,6 +71,12 @@ python benchmarks/run_bench.py     # 32 golden cases, trace-checked: 15/15 caugh
 
 You'll watch a "normal" weather tool deliver a hidden instruction to the agent side — the attack AgentShield exists to stop — and then watch it get blocked, masked, and recorded.
 
+## 🖼️ Screenshots
+
+![AgentShield demo — enforce, monitor, latency (animated GIF)](docs/assets/demo.gif)
+
+![AgentShield benchmark — 15/15 enforce, 8/8 monitor, 0/9 false positives](docs/assets/benchmark.png)
+
 ## 🔌 Drop into Claude Desktop
 
 Install (above), then point the config at the shield instead of the server:

@@ -3,7 +3,7 @@
 All notable changes to AgentShield are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/); versioning: SemVer.
 
-## [Unreleased] — targeting v0.1.0 (January 2027; re-baselined 2026-12-01 after A1–A3)
+## [0.1.0] — 2026-12-24 (release candidate; tag/publish pending owner approval)
 
 Everything below is the pre-tag development log, organized by milestone.
 The benchmark numbers quoted are reproducible via `python benchmarks/run_bench.py`.
@@ -424,4 +424,4 @@ The benchmark numbers quoted are reproducible via `python benchmarks/run_bench.p
 - Trace hygiene: flagged tools appeared twice in `tools/list`
   `verdict.tools` (stray append after both creation paths); regression-pinned
 
-[Unreleased]: https://github.com/Kowsalyajikkigari/AgentShield_/compare/HEAD
+[0.1.0]: https://github.com/Kowsalyajikkigari/AgentShield_/releases/tag/v0.1.0

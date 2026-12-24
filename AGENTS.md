@@ -38,7 +38,7 @@ by building it. The contract applies to every agent session:
 (Claude Desktop / Cursor) launches `agentshield run -- <server cmd>` *instead of* the real
 MCP server; the real server becomes a child process, so every JSON-RPC frame crosses the
 proxy: **inspect** (prompt-injection detection) → **control** (YAML policy) → **redact**
-(secrets) → **record** (JSONL trace). Package `agentshield`, version `0.1.0.dev0`,
+(secrets) → **record** (JSONL trace). Package `agentshield`, version `0.1.0`,
 deps: `fastmcp>=3.4,<4`, `mcp>=1.29,<2`, `pyyaml>=6`.
 
 ## 2. Layout

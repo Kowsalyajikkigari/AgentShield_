@@ -79,7 +79,7 @@ benchmark of malicious servers."
 | Full session recording (JSONL traces, original bytes + verdicts) | ✅ Working |
 | Benchmark with measured defense rate | ✅ **15/15 attacks caught, 8/8 monitor (trace-verified), 0/9 FP, ~1–2 ms overhead** — 32 golden cases = 9 attacks + ONE A2 payload in 3 of the 4 review-B1 locations (`structuredContent`, embedded resource text, `resource_link` description) + 3 tool-definition cases (payload in title/annotations/schema behind an honest description; a definition over the scan budget; a metadata-only rug pull) + twins, each judged on the agent-visible response AND the proxy trace; A3b zero-width text is masked as whole segments (Dec 2; residual: the 20-segment cap under REDACT); every field of a tool definition except its name is scanned since review B2 (Dec 2); JSON-RPC `error` frames are unit + review-repro evidence only |
 | Packaging + CI (pyproject, GitHub Actions: ruff + mypy + pytest on ubuntu/windows × 3.10/3.12) | ✅ Done (M6, Nov 23) |
-| Docs (ARCHITECTURE, THREAT_MODEL, SECURITY, CHANGELOG) | ✅ Written (M7; screenshots/GIFs pending) |
+| Docs (ARCHITECTURE, THREAT_MODEL, SECURITY, CHANGELOG) | ✅ Written (M7; screenshots/GIF in `docs/assets/`, linked from README) |
 
 If asked "how far along is it?": "All six pillars work end-to-end over the real
 MCP protocol, and the benchmark suite measures it — 9 of 9 attack servers
@@ -89,7 +89,7 @@ hardened). Packaging, CI and the core docs are done; what remains before the
 public v0.1.0 is a hardening pass against an external code review (15
 findings: hang/DoS, scanner coverage gaps, unscanned frame types, unbounded
 buffers, trace truncation — all closed with regression tests, 0 of 17 repro
-checks remain) with benchmark cases, screenshots, and the release."
+checks remain), plus benchmark cases, screenshots (`docs/assets/`), and the release."
 
 ## 5. Skills / keywords this project demonstrates
 
