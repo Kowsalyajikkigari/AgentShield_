@@ -348,8 +348,10 @@ A1–A5, B1–B2, C1–C3 closed with tests, §6). **Release pre-flight done 202
 `0.1.0`, CHANGELOG heading prepared, fresh-clone `pip install -e ".[dev]"` + demo + 294 tests
 green on Python 3.10 (fastmcp 3.4.17 / mcp 1.30.0; `pytest<9.2` pinned because 9.2.0 crashes
 at session start on 3.10), secrets-in-history scan found only fake lab fixtures
-(`AKIAIOSFODNN7EXAMPLE`, fake JWT), screenshots/GIF added. Still pending before v0.1.0
-push/tag: **owner's solo unaided fresh-clone run** + explicit owner approval. M9 ship
+(`AKIAIOSFODNN7EXAMPLE`, fake JWT), screenshots/GIF added; **owner's fresh-clone run
+completed Dec 24** (version 0.1.0, demo passed, 294 tests passed, fresh venv with
+pytest 9.1.1 / fastmcp 3.4.17 / mcp 1.30.0). Still pending before v0.1.0 push/tag:
+**owner's `LEARNING.md` entries (own words) + explicit owner approval**. M9 ship
 `v0.1.0`: **January 2027**
 (re-baselined 2026-12-01 after A1–A3: 17–26 sessions at the measured pace; Dec 13 dropped).
 Out of scope by decision: HTTP transport, `prompts/`/`resources/` channels (B4, planned),
@@ -365,8 +367,8 @@ docs describe only what exists. (3) Blog / Show HN / LinkedIn / mock interview a
 post-release career tasks, not release criteria; screenshots/GIFs and release docs ARE.
 Still binding from Nov 25: the owner drives the tests, runs the real environment himself
 (filesystem server via npx) and must be able to explain the output; pre-flight = fresh-clone
-test, secrets-in-history scan, version → 0.1.0, one solo unaided fresh-clone run (first three
-done by the agent Dec 24; the solo run is the owner's). **No push, tag, publish or public
+test, secrets-in-history scan, version → 0.1.0, one solo unaided fresh-clone run (all four
+done by Dec 24 — the owner ran the fresh clone step by step). **No push, tag, publish or public
 repo without the owner's explicit approval**. v0.2 queue: incident report inside the proxy verdict, trace CLI,
 LLM-judge eval, HTTP transport. The real-server smoke script is uncommitted at
 `%TEMP%\agentshield_real\real_server_smoke.py` — move into `benchmarks/` once the owner agrees.
