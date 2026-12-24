@@ -342,9 +342,15 @@ between ANY two runs (`accessed:` time changes on read) — never read that as a
 ## 7. Status *(verify against `docs/ROADMAP.md` + `git log`)*
 
 M0–M6 done (proxy, detection, policy/redaction/enforce, demo, benchmark, packaging + CI).
-M7 docs: written, GIFs/screenshots pending. **M8 hardening: all 15 review findings fixed**
-(latency sampling and R-4 masking done; A1–A5, B1–B2, C1–C3 closed with tests, §6);
-release pre-flight next. M9 ship `v0.1.0`: **January 2027**
+M7 docs: written; screenshots/GIF added under `docs/assets/` (linked from README).
+**M8 hardening: all 15 review findings fixed** (latency sampling and R-4 masking done;
+A1–A5, B1–B2, C1–C3 closed with tests, §6). **Release pre-flight done 2026-12-24:** version
+`0.1.0`, CHANGELOG heading prepared, fresh-clone `pip install -e ".[dev]"` + demo + 294 tests
+green on Python 3.10 (fastmcp 3.4.17 / mcp 1.30.0; `pytest<9.2` pinned because 9.2.0 crashes
+at session start on 3.10), secrets-in-history scan found only fake lab fixtures
+(`AKIAIOSFODNN7EXAMPLE`, fake JWT), screenshots/GIF added. Still pending before v0.1.0
+push/tag: **owner's solo unaided fresh-clone run** + explicit owner approval. M9 ship
+`v0.1.0`: **January 2027**
 (re-baselined 2026-12-01 after A1–A3: 17–26 sessions at the measured pace; Dec 13 dropped).
 Out of scope by decision: HTTP transport, `prompts/`/`resources/` channels (B4, planned),
 LLM-as-judge (stretch), cross-server context isolation (v2), and every trace CLI
@@ -359,9 +365,9 @@ docs describe only what exists. (3) Blog / Show HN / LinkedIn / mock interview a
 post-release career tasks, not release criteria; screenshots/GIFs and release docs ARE.
 Still binding from Nov 25: the owner drives the tests, runs the real environment himself
 (filesystem server via npx) and must be able to explain the output; pre-flight = fresh-clone
-test, secrets-in-history scan, version → 0.1.0, one solo unaided fresh-clone run.
-**No push, tag, publish or public repo without the owner's explicit approval** (6 commits
-were unpushed on Dec 1). v0.2 queue: incident report inside the proxy verdict, trace CLI,
+test, secrets-in-history scan, version → 0.1.0, one solo unaided fresh-clone run (first three
+done by the agent Dec 24; the solo run is the owner's). **No push, tag, publish or public
+repo without the owner's explicit approval**. v0.2 queue: incident report inside the proxy verdict, trace CLI,
 LLM-judge eval, HTTP transport. The real-server smoke script is uncommitted at
 `%TEMP%\agentshield_real\real_server_smoke.py` — move into `benchmarks/` once the owner agrees.
 
