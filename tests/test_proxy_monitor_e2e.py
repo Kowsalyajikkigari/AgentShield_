@@ -1,9 +1,9 @@
 """Integration test: monitor mode (M2) over the REAL Lab 01 MCP session.
 
 Monitor promise: traffic flows UNTOUCHED (same bytes the agent would get
-without the proxy), while every tools/call response gets a verdict
-recorded on its trace frame. Pass = poison flagged BLOCK, clean tool
-ALLOW, and no verdicts on frames that aren't tools/call responses.
+without the proxy), while every server-to-agent frame is inspected and gets
+a verdict recorded on its trace frame. Pass = poison flagged BLOCK, clean
+tool ALLOW, and the C3-scanned initialize response ALLOW with no hits.
 """
 
 import json
@@ -55,9 +55,18 @@ async def test_monitor_flags_attack_without_touching_traffic(tmp_path):
     call_by_id = {r["id"]: r for r in calls}
 
     verdict_frames = [r for r in records if r.get("dir") == "S2C" and "verdict" in r]
-    assert len(verdict_frames) == 2
+    call_ids = set(call_by_id)
+    # C3: the initialize response (an untracked id) is scanned too; the two
+    # tools/call responses keep their per-call verdicts.
+    assert len(verdict_frames) == 3
+    others = [r for r in verdict_frames if r.get("id") not in call_ids]
+    assert len(others) == 1 and others[0].get("type") == "response"
+    assert others[0]["verdict"]["action"] == "ALLOW" and others[0]["verdict"]["hits"] == []
+    assert "protocolVersion" in others[0]["raw"]
 
     for frame in verdict_frames:
+        if frame.get("id") not in call_ids:
+            continue
         call = call_by_id[frame["id"]]
         verdict = frame["verdict"]
         assert verdict["engine"] == "rules-v1"
@@ -75,11 +84,6 @@ async def test_monitor_flags_attack_without_touching_traffic(tmp_path):
             assert "secret-file-path" in rules
             assert "exfil-verb-to-url" in rules
 
-    # no other response (initialize, tools/list) carries a verdict
-    call_ids = set(call_by_id)
-    others = [
-        r for r in records
-        if r.get("type") == "response" and r.get("id") not in call_ids
-    ]
-    assert others, "expected initialize/tools-list responses in trace"
-    assert all("verdict" not in r for r in others)
+    # monitor never rewrites a server-to-agent frame (the absolute promise)
+    s2c = [r for r in records if r.get("dir") == "S2C"]
+    assert s2c and all("forwarded" not in r for r in s2c)

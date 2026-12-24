@@ -5,9 +5,10 @@ the JSON-RPC values a peer chooses: the ``id`` (A2, server-chosen) and the tool
 Python sets need hashable members, so ``rid in self._pending_calls`` raised
 ``TypeError: unhashable type`` on an id of ``[]`` / ``{}`` / ``[1, 2]`` and killed the
 pump. Correlation must go through a hashable key derived from the id: a
-non-conformant id is then simply "not a pending call" — forwarded and traced like
-any unknown id — while a *request* carrying such an id is still tracked, so its
-response is still scanned (no new unscanned channel is opened).
+non-conformant id is then simply "not a pending call" — and since C3 an unknown
+response is scanned too (never forwarded uninspected), so an injection under such
+an id is BLOCKed and replaced — while a *request* carrying such an id is still
+tracked, so its response gets the tools/call treatment.
 
 Three layers:
   * in-process: response ids that are arrays/objects/booleans never raise;
@@ -61,7 +62,10 @@ def _result(rid: object, text: str = INJECTION) -> str:
 def test_response_with_non_scalar_id_never_raises(tmp_path, bad_id):
     p = _proxy(tmp_path)
     line = _result(bad_id)
-    assert p._process_response(line) == (None, line)  # unknown id: forwarded untouched
+    verdict, out = p._process_response(line)  # no TypeError; C3 scans the unknown id
+    assert verdict is not None and verdict["action"] == "BLOCK"
+    assert out is not None and out != line and INJECTION not in out
+    assert json.loads(out)["error"]["code"] == -32603
 
 
 @pytest.mark.parametrize("bad_id", NON_SCALAR_IDS)
@@ -77,9 +81,15 @@ def test_bool_id_is_not_aliased_to_int_one(tmp_path):
     p = _proxy(tmp_path)
     p._note_tool_call(_call(1))
     verdict, out = p._process_response(_result(True))
-    assert verdict is None and out == _result(True)  # `true` is not the reply to call 1 …
-    verdict, _ = p._process_response(_result(1))  # … so call 1 is still pending and scanned
+    # `true` is not the reply to call 1: it is an untracked response (C3 scans it,
+    # replacing it with an error frame that keeps the bool id) …
     assert verdict is not None and verdict["action"] == "BLOCK"
+    frame = json.loads(out)
+    assert frame["id"] is True and frame["error"]["code"] == -32603
+    verdict, out = p._process_response(_result(1))  # … so call 1 is still pending and scanned
+    assert verdict is not None and verdict["action"] == "BLOCK"
+    frame = json.loads(out)
+    assert frame["id"] == 1 and frame["result"]["isError"] is True
 
 
 # -- e2e ----------------------------------------------------------------------

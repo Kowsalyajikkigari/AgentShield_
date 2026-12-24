@@ -118,14 +118,15 @@ field, a hostile tool NAME (never scanned, never rewritten — a documented B2 r
 batch arrays (review C1 — 42 in-process + raw-client wire e2e tests in `tests/test_c1_batches.py`
 + review repro; the mcp SDK client does not exercise arrays), unparseable / scalar JSON lines
 (review C2 — 16 in-process + wire e2e tests in `tests/test_c2_malformed_lines.py` + review repro;
-no golden case because the mcp SDK client cannot parse a BOM line). **One residual, stated
+no golden case because the mcp SDK client cannot parse a BOM line), server-initiated requests /
+notifications and untracked responses (review C3 — 20 in-process + wire e2e tests in
+`tests/test_c3_server_messages.py` + review repro; no golden case because the mcp SDK client
+does not exercise server-initiated requests or notifications). **One residual, stated
 plainly:** the `invisible-unicode` rule now reports one segment
 per whitespace-bounded run, so a zero-width-joined instruction is masked whole (E4 had
 "passed" since M5 on the criterion "`[REDACTED]` present" while the instruction stayed readable
 between per-character masks) — but the per-rule cap of 20 still counts, so a REDACT verdict with
-more than 20 separate hidden segments leaves segments 21+ readable. Server-initiated messages
-are still being hardened (`docs/REVIEW-2026-11-27.md` — review C3a/C3b still reproduce; C1 and C2
-are fixed).
+more than 20 separate hidden segments leaves segments 21+ readable.
 None of this is comprehensive injection detection — the claim is "blocked X of Y lab attacks
 at this boundary".
 
@@ -137,9 +138,9 @@ at this boundary".
   R-1 in the threat model).
 - stdio transport only; `prompts/` & `resources/` channels are not scanned yet
   (B4); per-server policies only — no cross-server context isolation (F2).
-- Review 2026-11-27 status: A1–A3, A3b, B1, B2, C1 and C2 are fixed; C3
-  (server-initiated requests and ordinary notifications are forwarded unscanned)
-  is still open; A4/A5 (unbounded buffering / recorder open mode) are untested.
+- Review 2026-11-27 status: A1–A3, A3b, B1, B2, C1, C2 and C3 (server-initiated
+  requests/notifications and untracked responses are now scanned and enforced) are
+  fixed; A4/A5 (unbounded buffering / recorder open mode) are untested.
 - Trace files store original frames **verbatim** by default — including any
   secrets that crossed the wire (R-4). Keep traces local / restrict access, or
   run with `--mask-secrets` to mask AWS/GitHub/JWT/Bearer (and truncated
@@ -154,7 +155,7 @@ labs/                 deliberately malicious MCP servers (training dummies — a
 benchmarks/           golden-case suite + defense metrics (run_bench.py)
 demo/                 one-command scripted demo (run_demo.py)
 docs/                 ARCHITECTURE · THREAT_MODEL · ATTACK_TAXONOMY · ADRs · ROADMAP
-tests/                unit + integration (262 tests)
+tests/                unit + integration (282 tests)
 ```
 
 ## ⚠️ Ethics

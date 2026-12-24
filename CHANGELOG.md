@@ -318,7 +318,8 @@ The benchmark numbers quoted are reproducible via `python benchmarks/run_bench.p
   - **trace:** `raw` keeps the original bytes (ADR-001); `forwarded` carries the
     replacement error frame in enforce.
   - Note: `malformed-frame` is HIGH, and `isError`/shape checks for clean results are
-    untouched; a valid JSON-RPC frame with an unknown id still forwards byte-identically.
+    untouched; at that commit a valid JSON-RPC frame with an unknown id still forwarded
+    byte-identically (C3 now scans it; a clean one still forwards byte-identically).
   Tests written first: `tests/test_c2_malformed_lines.py` (16 — in-process contract
   + raw-client wire e2e over the real proxy; 14 failed on the pre-fix tree, 2 controls
   passed); full suite 262 green, ruff + mypy clean. Review repro: C2 → `not reproduced`,
@@ -327,6 +328,39 @@ The benchmark numbers quoted are reproducible via `python benchmarks/run_bench.p
   a BOM line; wire tests cover the transport). Docs synced: AGENTS, README,
   THREAT_MODEL, ARCHITECTURE, ROADMAP, ATTACK_TAXONOMY, PROJECT_SUMMARY,
   INTERVIEW_PREP, REVIEW fix log.
+- proxy (review C3 — server-initiated requests, notifications and untracked responses;
+  fixed Dec 24): a server-initiated JSON-RPC request (e.g. `sampling/createMessage`), an
+  ordinary notification (e.g. `notifications/message`) and a response whose id was never
+  noted (e.g. `initialize` `instructions`, duplicate/unknown ids) used to be forwarded
+  byte-for-byte with no verdict in EVERY mode. Now every S2C frame is inspected:
+  - **scan:** `_frame_leaves` walks every string VALUE of a request/notification's
+    non-envelope fields (`params` + extensions; `jsonrpc`/`id`/`method` excluded, keys are
+    addresses, binary image/audio `data` skipped); untracked responses use the B1
+    `_payload_leaves` walk (`result`/`error`). Same engine, caps and 100 k fail-closed
+    budget; hits cite their field path (e.g. `params.messages[0].content.text`,
+    `params.data`, `result.instructions`). A request whose id collides with an in-flight
+    call never consumes the pending call.
+  - **enforce:** BLOCK on a server-initiated request → dropped (`withheld-request`);
+    BLOCK on a notification / id-less object → dropped (`withheld-notification`); BLOCK on
+    an untracked response → synthetic JSON-RPC error with the same id (`blocked`), so a
+    waiting client fails loudly instead of hanging; REDACT / secrets → masked in place,
+    frame stays valid JSON (`redacted`). Clean frames stay byte-identical; a frame with no
+    string values gets no verdict (`notifications/tools/list_changed` keeps its B2 note).
+    In a batch, blocked request/notification elements are dropped (an all-blocked batch
+    writes nothing), untracked responses become same-id synthetic errors, clean elements
+    stay untouched.
+  - **monitor:** bytes untouched in both directions (the absolute promise); verdict
+    recorded with no `enforced`. **passthrough:** zero added work, unchanged forwarding.
+  - **trace:** `raw` keeps the original bytes (ADR-001); `forwarded` carries the
+    replacement/masked frame in enforce.
+  - **tests:** `tests/test_c3_server_messages.py` (20 — in-process contract + real-proxy
+    wire e2e over a helper server; the pre-fix tree failed the contract, updated C1/C2/
+    monitor/toollist tests pin the new behavior). Full suite 282 green, ruff + mypy clean.
+    Review repro: C3a/C3b → `not reproduced`, 4/4 controls ok (**0 of 15 remain**; A4/A5
+    untested). Benchmark unchanged: 32 cases, 15/15 · 8/8 · 0/9 · 9/9, exit 0 — no golden
+    case (the mcp SDK client does not exercise server-initiated requests/notifications;
+    wire tests cover the transport). Docs synced: AGENTS, README, THREAT_MODEL,
+    ARCHITECTURE, ROADMAP, ATTACK_TAXONOMY, PROJECT_SUMMARY, INTERVIEW_PREP, REVIEW fix log.
 - detection: `exfil-verb-to-url` false positive — the rule fired on the verb
   ALONE, so ordinary tool text ("Copy this link to invite your team: https://…",
   "Upload your CSV to https://…", "Export … https://…") was BLOCKed at high

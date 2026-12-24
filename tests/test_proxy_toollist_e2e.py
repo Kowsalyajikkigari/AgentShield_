@@ -44,8 +44,10 @@ def _run(mode: str, tmp_path):
 
 def _trace_frames(trace_path):
     records = [json.loads(line) for line in trace_path.read_text(encoding="utf-8").splitlines()]
-    return [r for r in records if r.get("dir") == "S2C" and "tools" in r.get("raw", "")
-            and "verdict" in r]
+    # The tools/list verdict carries a per-tool `tools` list; C3 also attaches
+    # verdicts to other S2C frames (e.g. the initialize response), so select
+    # the listing frame by its verdict shape.
+    return [r for r in records if r.get("dir") == "S2C" and "tools" in r.get("verdict", {})]
 
 
 @pytest.mark.asyncio

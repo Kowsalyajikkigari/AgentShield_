@@ -341,19 +341,24 @@ def test_batch_in_passthrough_is_untouched_and_unrecorded(tmp_path: Path):
     assert p._process_response(line) == (None, line)
 
 
-def test_unsolicited_id_in_a_batch_behaves_exactly_like_a_single_frame(tmp_path: Path):
-    """C3's scope, pinned as 'same as single frame': an element whose id was
-    never noted is forwarded untouched and unrecorded, exactly as the same
-    frame alone would be (today and after C1). When C3 lands, this test changes
-    with it — C1 must not change it on its own."""
+def test_untracked_id_in_a_batch_is_treated_exactly_like_a_single_frame(tmp_path: Path):
+    """C3 landed: an untracked id is scanned like a single frame — an injected
+    payload is BLOCKed both inside the batch (synthetic error with the same id)
+    and alone. Same treatment, no C1 special case."""
     p = _noted(tmp_path, ids=(1,))
     line = _batch(_frame(1, CLEAN), _frame(999, BAD))
     verdict, out = p._process_response(line)
-    assert out is not None
-    assert verdict is not None and verdict["action"] == ALLOW and out == line
-    assert [e["action"] for e in verdict["elements"]] == [ALLOW] and len(verdict["elements"]) == 1
+    assert out is not None and MARK not in out
+    assert verdict is not None and verdict["action"] == BLOCK
+    assert [e["id"] for e in verdict["elements"]] == [1, 999]
+    assert [e["action"] for e in verdict["elements"]] == [ALLOW, BLOCK]
+    fwd = json.loads(out)
+    assert fwd[0] == _frame(1, CLEAN)
+    assert fwd[1]["id"] == 999 and fwd[1]["error"]["code"] == -32603
     single = json.dumps(_frame(999, BAD)) + "\n"
-    assert p._process_response(single) == (None, single)
+    v2, out2 = p._process_response(single)
+    assert v2 is not None and v2["action"] == BLOCK and out2 is not None and MARK not in out2
+    assert json.loads(out2)["id"] == 999 and json.loads(out2)["error"]["code"] == -32603
 
 
 # =====================================================================================
@@ -437,14 +442,16 @@ def test_replies_of_different_batches_are_never_combined(tmp_path: Path):
 def test_unsolicited_elements_in_a_held_server_line_are_forwarded_immediately(tmp_path: Path):
     """What is not awaited (an unsolicited id — C3) is not held hostage by the batch,
     and keeps its nature: a response object leaves as its own single message,
-    never merged into a response array. `_take_outgoing()` is what the pump writes
-    after this line, in order: immediates first, then completed batch arrays."""
+    never merged into a response array. C3 also inspects it like a single frame.
+    `_take_outgoing()` is what the pump writes after this line, in order:
+    immediates first, then completed batch arrays."""
     p = _proxy(tmp_path, policy=True)
     d = _mixed(p)
     p._note_tool_call(d.forward)
     verdict, now = p._process_response(_batch(_frame(2, BAD), _frame(999, CLEAN)))
     assert now is None, "the line is held (it carried an awaited element)"
-    assert verdict is not None and verdict["elements"][0]["action"] == BLOCK and len(verdict["elements"]) == 1
+    assert verdict is not None
+    assert [(e["id"], e["action"]) for e in verdict["elements"]] == [(2, BLOCK), (999, ALLOW)]
     outgoing = p._take_outgoing()
     assert len(outgoing) == 2
     assert json.loads(outgoing[0]) == _frame(999, CLEAN) and not outgoing[0].lstrip().startswith("["), "its own single response message"
@@ -609,18 +616,21 @@ def test_combined_array_contains_only_valid_response_objects_and_notifications_n
     assert _is_invalid_request(arr[0]) and _is_synthetic_block(arr[1]) and arr[2] == _frame(2, CLEAN) and arr[3]["error"]["code"] == -32000
 
 
-def test_malformed_object_element_in_a_server_batch_behaves_like_a_single_frame(tmp_path: Path):
-    """C3's scope, pinned as 'same as single frame': an object with neither id nor
-    method is 'unknown' today — forwarded, unrecorded, never held, alone or in a
-    batch. A documented gap, not an endorsement; C1 must not change it."""
+def test_malformed_object_element_with_no_id_is_scanned_like_a_single_frame(tmp_path: Path):
+    """C3 closed the gap C1 pinned: an object with neither id nor method still
+    carries agent-readable text. It is scanned and BLOCKed like a single frame;
+    its payload is dropped from the batch."""
     p = _noted(tmp_path, ids=(1,))
     weird = {"jsonrpc": "2.0", "result": {"content": [{"type": "text", "text": PAYLOAD}]}}  # no id
     line = _batch(_frame(1, CLEAN), weird)
     verdict, out = p._process_response(line)
-    assert out is not None
-    assert out == line and verdict is not None and verdict["action"] == ALLOW and len(verdict["elements"]) == 1
+    assert out is not None and MARK not in out
+    assert verdict is not None and verdict["action"] == BLOCK
+    assert json.loads(out) == [_frame(1, CLEAN)]
+    assert [(e["id"], e["action"]) for e in verdict["elements"]] == [(1, ALLOW), (None, BLOCK)]
     single = json.dumps(weird) + "\n"
-    assert p._process_response(single) == (None, single)
+    v2, out2 = p._process_response(single)
+    assert v2 is not None and v2["action"] == BLOCK and out2 is None
 
 
 def test_reused_in_flight_id_first_registration_wins_and_the_straggler_is_recorded_at_shutdown(tmp_path: Path):
@@ -694,7 +704,9 @@ def test_mixed_server_line_awaited_unsolicited_notification_other_batch(tmp_path
     verdict, now = p._process_response(_batch(_frame(2, BAD), _frame(999, CLEAN), note, _frame(4, CLEAN)))
     assert now is None, "held: the line carried awaited elements"
     assert verdict is not None and verdict["action"] == BLOCK
-    assert [(e["index"], e["id"], e["action"]) for e in verdict["elements"]] == [(0, 2, BLOCK), (3, 4, ALLOW)], "only the awaited elements are inspected/recorded"
+    assert [(e["index"], e["id"], e["action"]) for e in verdict["elements"]] == [
+        (0, 2, BLOCK), (1, 999, ALLOW), (2, None, ALLOW), (3, 4, ALLOW)
+    ], "C3: every element is inspected; awaited ones complete their batches, others leave alone"
     outgoing = p._take_outgoing()
     assert len(outgoing) == 4
     assert json.loads(outgoing[0]) == _frame(999, CLEAN) and not outgoing[0].lstrip().startswith("["), "unsolicited response: own single message"

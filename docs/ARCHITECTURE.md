@@ -30,7 +30,7 @@ a **semantic layer** parses only the three methods we police.
 | Layer | Owns | Deliberately does NOT |
 |---|---|---|
 | Forwarding core | line reads/writes, UTF-8 (`errors="replace"`), thread pumps, trace | understand JSON |
-| Semantic layer | `initialize`, `tools/list`, `tools/call` (+ their responses, + `tools/list_changed` notification) | touch any other method, `_meta`, extension fields |
+| Semantic layer | `initialize`, `tools/list`, `tools/call` (+ their responses, `tools/list_changed`), and since C3 every other S2C frame (server-initiated requests, notifications, untracked responses) for scanning/enforcement | rewrite clean frames or `_meta`/extension fields; scan JSON keys or the protocol envelope |
 
 Why: MCP peers emit unknown methods and extension fields (`_meta.fastmcp.*`,
 `x-fastmcp-wrap-result` — observed in the wild). A full SDK re-host would drop or
@@ -97,8 +97,8 @@ remember in-flight request ids so the matching response gets scanned; ids may be
 int **or strings** — never assume ints. The id is attacker-chosen, so the sets never
 hold it raw: every lookup goes through `_id_key(rid)` (str → str; numbers keep
 `1 == 1.0`; bool excluded; anything else keyed by canonical JSON text). A list or
-dict id is therefore just "not a pending call" — forwarded and traced like any
-unknown id, never a crash (review A2).
+dict id is therefore just "not a pending call" — treated as an untracked response
+(scanned since C3; clean still forwards byte-identically), never a crash (review A2).
 
 **JSON-RPC batches (review C1, Dec 24):** a line that is a JSON ARRAY is a batch, not
 a passthrough. Every object element gets the single-frame treatment (C2S policy; S2C
@@ -132,6 +132,28 @@ the error to the agent instead). The verdict is always BLOCK with a synthetic HI
 passthrough does zero added work. `RecursionError` is caught in every parse path and
 in the recorder's `_describe`.
 
+**Server-initiated frames and untracked responses (review C3, Dec 24):** a server can
+send frames the agent did not ask for — a JSON-RPC request such as
+`sampling/createMessage` (model-visible messages), an ordinary notification such as
+`notifications/message`, or a response whose id was never noted (e.g. the handshake
+response's `instructions`, a duplicate/unknown id). Every one is scanned with the same
+engine and 100 k fail-closed budget: `_frame_leaves` walks every string VALUE of a
+request/notification's non-envelope fields (`params` + extensions; `jsonrpc`/`id`/
+`method` excluded, keys are addresses, binary `data` skipped), and untracked responses
+use the B1 `_payload_leaves` walk (`result`/`error`); hits cite their field path
+(`params.messages[0].content.text`, `params.data`, `result.instructions`). A request
+whose id collides with a pending call never consumes that call (`method` is checked
+before id correlation). Monitor records the verdict and leaves bytes untouched; enforce
+drops a BLOCKed request (`withheld-request`) or notification / id-less object
+(`withheld-notification`), replaces a BLOCKed untracked response with a synthetic
+JSON-RPC error carrying the same id (`blocked`) so a waiting client fails loudly rather
+than hanging, masks REDACT/secrets in place (`redacted`, frame stays valid JSON), and
+leaves clean frames byte-identical; a frame with no string values gets no verdict
+(`notifications/tools/list_changed` keeps its B2 note). Passthrough does zero added
+work. In a batch, blocked request/notification elements are dropped (all-blocked → the
+line writes nothing), untracked responses become same-id synthetic errors, and clean
+elements are untouched.
+
 ## 5. The scan pipeline (detection/scanner.py)
 
 **What a result contributes to the scan** (review 2026-11-27, B1; owner decisions
@@ -156,7 +178,9 @@ An error frame follows the same model and keeps
 its shape (D5): BLOCK → a synthetic JSON-RPC error (code −32603, same id, payload
 withheld); REDACT → masked in place, `code` and safe `data` kept. One exclusion, by
 part *type* and never by field name: `image`/`audio` parts' `data` is base64 bytes the
-agent renders, never reads.
+agent renders, never reads. Since C3 (Dec 24) the same leaf walk covers every
+server-initiated request/notification (non-envelope fields) and every untracked
+response (`result`/`error`).
 
 One `scan(text)` call, three passes over the same rule table, then secret findings:
 
@@ -200,8 +224,9 @@ payload re-delivery).
 | tools/list payload in title / annotations / schema text, `_meta`, `icons` (review B2) | — | verdict + per-tool detail, hits cite `<tool>.<path>` | hit-bearing field replaced by warning (`withheld-metadata`), honest description untouched; secrets masked in place (`redacted-metadata`) |
 | tools/list definition over the scan budget (review B2) | — | BLOCK recorded under `scan-budget-exceeded`, `truncated`, forwarded | definition withheld whole (`withheld-budget`); tool stays listed |
 | tools/list redefined tool (B2) | — | redefinition flagged | definition replaced by the quarantine stub on EVERY later listing + tool QUARANTINED (calls denied rest of session) |
-| `tools/list_changed` notification | — | flagged in trace | same (next listing fingerprint-compared) |
+| `tools/list_changed` notification | — | flagged in trace (scanned since C3) | same (next listing fingerprint-compared) |
 | unparseable line / top-level JSON scalar (review C2) | forward untouched, zero verdict | verdict recorded (BLOCK, `malformed-frame`), bytes untouched | withheld both directions; answered with `-32700 Parse error` / `-32600 Invalid Request` (`id: null`); `withheld-malformed` |
+| server-initiated request / notification / untracked response (review C3) | forward untouched, zero verdict | verdict recorded, bytes untouched | BLOCK request/notification dropped (`withheld-request` / `withheld-notification`); BLOCK untracked response → synthetic JSON-RPC error same id (`blocked`); REDACT/secrets masked in place (`redacted`); clean frames byte-identical |
 
 Monitor's promise is absolute: **traffic bytes are never modified** in either
 direction — it is the measure-FP-before-enforcing deployment gate.
@@ -252,7 +277,10 @@ and never emitted partially.
 C2 rewrites keep the same shape: a withheld malformed frame records
 `"type": "malformed"` with `raw` = the original bytes, a `verdict` (BLOCK,
 `malformed-frame`, `enforced: "withheld-malformed"`), and `forwarded` = the
-replacement spec error frame.
+replacement spec error frame. C3 follows the same rule: a dropped server-initiated
+request/notification keeps `raw` + `verdict` with no `forwarded` (nothing reached the
+agent); a rewritten untracked response/masked frame records `forwarded`; monitor frames
+always have `raw` only.
 
 Invariants: original bytes survive every rewrite; invalid JSON lines are recorded
 as `"type": "malformed"` (never crash; withheld in enforce since C2); the proxy's own exit code
@@ -294,9 +322,12 @@ relaxed by explicit choice. Wire traffic is never affected.
 stdio transport only (no HTTP/session concerns); `tools/*` channel only —
 `prompts/` and `resources/` payloads pass unscanned today (taxonomy B4, planned);
 no LLM-as-judge (rules-only v1 by scope cut); per-server policy only (no shared
-context isolation across servers); review C3 still open — server-initiated requests /
-ordinary notifications are forwarded unscanned in every mode (C1 batches and C2
-unparseable/scalar lines are handled). Full list with reasons: `THREAT_MODEL.md`.
+context isolation across servers); review C3 is handled (server-initiated
+requests/notifications and untracked responses are scanned and enforced), as are C1
+batches and C2 unparseable/scalar lines; scanning covers string VALUES of
+`result`/`error` on responses (non-standard top-level extensions outside `result`/
+`error`, JSON keys and binary `image`/`audio` data remain unscanned, R-7/R-8).
+Full list with reasons: `THREAT_MODEL.md`.
 
 ## 11. Design decisions at a glance
 

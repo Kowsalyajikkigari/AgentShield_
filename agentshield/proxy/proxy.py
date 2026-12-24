@@ -110,7 +110,8 @@ PARSE_ERROR_CODE = -32700
 MALFORMED_RULE = "malformed-frame"
 _WITHHOLD_LABELS = frozenset({"blocked", "withheld-description", "withheld-budget",
                               "withheld-metadata", "blocked-request", "quarantined",
-                              "withheld-malformed"})
+                              "withheld-malformed", "withheld-request",
+                              "withheld-notification"})
 _REDACT_LABELS = frozenset({"redacted", "redacted-description", "redacted-metadata"})
 
 
@@ -352,30 +353,23 @@ def _child_path(path: str, key: str, index: int) -> str:
     return child if len(child) <= _WHERE_MAX else child[: _WHERE_MAX - 1] + "…"
 
 
-def _payload_leaves(doc: dict) -> list[_Leaf]:
-    """Every string VALUE in the response payload, document order.
+def _walk_leaves(root: Any, path: str, container: Any = None,
+                 key: Any = None) -> list[_Leaf]:
+    """Every string VALUE under `root`, document order (the B1 leaf walk).
 
-    The payload is `result`, or `error` when the frame carries one instead (an
-    error response has no result — which is exactly why it used to slip by).
     Keys are addresses, never leaves: cited by name when plain identifiers and
     by position otherwise, so an address can never echo a hostile key.
     The walk is iterative: a hostile 10,000-deep array must not cost us a
-    RecursionError.
+    RecursionError. `container`/`key` locate `root` itself for write-back.
     """
-    if "result" in doc:
-        root, path = doc["result"], "result"
-    elif "error" in doc:
-        root, path = doc["error"], "error"
-    else:
-        return []
     out: list[_Leaf] = []
     # (node, path, container, key, is_content_text) — popped in document order
-    stack: list[tuple[Any, str, Any, Any, bool]] = [(root, path, None, None, False)]
+    stack: list[tuple[Any, str, Any, Any, bool]] = [(root, path, container, key, False)]
     while stack:
-        node, npath, container, key, is_content_text = stack.pop()
+        node, npath, parent, slot, is_content_text = stack.pop()
         if isinstance(node, str):
             where = npath if len(npath) <= _WHERE_MAX else npath[: _WHERE_MAX - 1] + "…"
-            out.append(_Leaf(where, container, key, node, is_content_text))
+            out.append(_Leaf(where, parent, slot, node, is_content_text))
         elif isinstance(node, dict):
             # `type` is attacker-chosen: an unhashable value must not reach the set
             part_type = node.get("type")
@@ -391,6 +385,38 @@ def _payload_leaves(doc: dict) -> list[_Leaf]:
             stack.extend(
                 (v, f"{npath}[{i}]", node, i, False) for i, v in reversed(list(enumerate(node)))
             )
+    return out
+
+
+def _payload_leaves(doc: dict) -> list[_Leaf]:
+    """Every string VALUE in the response payload, document order.
+
+    The payload is `result`, or `error` when the frame carries one instead (an
+    error response has no result — which is exactly why it used to slip by).
+    """
+    if "result" in doc:
+        return _walk_leaves(doc["result"], "result", doc, "result")
+    if "error" in doc:
+        return _walk_leaves(doc["error"], "error", doc, "error")
+    return []
+
+
+def _frame_leaves(doc: dict) -> list[_Leaf]:
+    """Every string VALUE of a server-initiated request/notification (C3).
+
+    A response-shaped frame (result/error, no method) uses the B1 payload
+    walk; every other object is walked over its non-envelope top-level fields
+    (`params` and extensions) — `jsonrpc`, `id` and `method` are the protocol
+    envelope, and keys are addresses, never leaves.
+    """
+    if "method" not in doc and ("result" in doc or "error" in doc):
+        return _payload_leaves(doc)
+    out: list[_Leaf] = []
+    for index, (k, v) in enumerate(doc.items()):
+        if k in ("jsonrpc", "id", "method"):
+            continue
+        path = k if isinstance(k, str) and _SAFE_KEY.fullmatch(k) else f"{{{index}}}"
+        out.extend(_walk_leaves(v, path, doc, k))
     return out
 
 
@@ -1184,6 +1210,10 @@ class Proxy:
         rid = doc.get("id")
         if rid is None:
             return self._process_notification(doc, line)
+        if "method" in doc:
+            # C3: a server-initiated request is never a response — even when
+            # its id collides with an in-flight call, it must not consume it.
+            return self._process_unsolicited(doc, line, "request")
         # Correlate through a hashable key, never the raw (attacker-chosen) id:
         # a list/dict id must not crash the lookup, and `true` must not alias 1.
         key = _id_key(rid)
@@ -1194,9 +1224,61 @@ class Proxy:
             self._pending_listings.discard(key)
             return self._process_tools_list(doc, line)
         if key not in self._pending_calls:
-            return None, line
+            # C3: an untracked response (e.g. initialize `instructions` or a
+            # duplicate reply) is still agent-readable text — scan it.
+            return self._process_unsolicited(doc, line, "response")
         self._pending_calls.discard(key)
         return self._process_tool_result(doc, line)
+
+    def _process_unsolicited(self, doc: dict, line: str,
+                             kind: str) -> tuple[dict | None, str | None]:
+        """C3 — scan a server-initiated request, notification, or untracked response.
+
+        The agent did not ask for this frame, but its text is still
+        agent-readable: a sampling request's messages, a log notification's
+        data, or the handshake response's `instructions`. Every string VALUE
+        is scanned with the same engine and caps as a tool result.
+
+        monitor: verdict recorded, bytes untouched (the absolute promise).
+        enforce: BLOCK withholds the frame — a request or notification is
+        dropped (out None), an untracked response becomes a synthetic JSON-RPC
+        error with the same id so a waiting client fails loudly instead of
+        hanging; REDACT or secret findings are masked in place and the frame
+        stays valid JSON. Clean frames stay byte-identical. `kind` is
+        "request", "notification" or "response" and decides only what a BLOCK
+        turns into.
+        """
+        leaves = _frame_leaves(doc)
+        if not leaves:
+            return None, line
+        buf, reps = _join_leaves(leaves)
+        verdict = _fail_closed(_tag_where(scan(buf), reps), len(buf))
+        data = verdict.to_json()
+        out: str | None = line
+        if self.mode == "enforce":
+            if verdict.action == BLOCK:
+                if kind == "request":
+                    data["enforced"] = "withheld-request"
+                    out = None
+                elif kind == "notification":
+                    data["enforced"] = "withheld-notification"
+                    out = None
+                else:
+                    out = _synthetic_error(doc.get("id"), data["hits"])
+                    data["enforced"] = "blocked"
+            elif verdict.action == REDACT or verdict.redactions:
+                if _mask_leaves(leaves, verdict.hits, verdict.redactions):
+                    out = json.dumps(doc, ensure_ascii=False) + "\n"
+                    data["enforced"] = "redacted"
+        if data["action"] != ALLOW or data.get("enforced"):
+            rules = ", ".join(dict.fromkeys(hit["rule"] for hit in data["hits"])) or "-"
+            print(
+                f"[agentshield] verdict id={doc.get('id')} action={data['action']} "
+                f"mode={self.mode} enforced={data.get('enforced', '-')} "
+                f"rules={rules} secrets={len(data['redactions'])}",
+                file=sys.stderr,
+            )
+        return data, out
 
     # -- C1: S2C batches and held batch replies -----------------------------
 
@@ -1210,6 +1292,9 @@ class Proxy:
         if rid is None:
             data, out = self._process_notification(doc, element_line)
             return data, out, False
+        if "method" in doc:
+            data, out = self._process_unsolicited(doc, element_line, "request")
+            return data, out, False
         key = _id_key(rid)
         if key in self._pending_listings:
             self._pending_listings.discard(key)
@@ -1219,7 +1304,8 @@ class Proxy:
             self._pending_calls.discard(key)
             data, out = self._process_tool_result(doc, element_line)
             return data, out, True
-        return None, element_line, False
+        data, out = self._process_unsolicited(doc, element_line, "response")
+        return data, out, False
 
     @staticmethod
     def _summary_fields(data: dict | None) -> tuple[str, int, bool, str | None]:
@@ -1325,8 +1411,15 @@ class Proxy:
                     scanned_chars += sc
                     truncated = truncated or tr
                     all_hits.extend({**h, "element": index} for h in data.get("hits", []))
-                if held:
+                    all_redactions.extend({**r, "element": index}
+                                          for r in data.get("redactions", []))
+                if self.mode == "enforce" and note_out is None:
+                    changed = True  # C3: a blocked notification is dropped from the batch
+                elif held:
                     immediates.append(note_out if note_out is not None else element_line)
+                elif self.mode == "enforce" and note_out is not None and note_out != element_line:
+                    output.append(json.loads(note_out))
+                    changed = True
                 else:
                     output.append(element)
                 continue
@@ -1378,8 +1471,10 @@ class Proxy:
                 all_redactions.extend({**r, "element": index}
                                       for r in data.get("redactions", []))
             if held:
-                immediates.append(proc_out if proc_out is not None and proc_out != element_line
-                                  else element_line)
+                if proc_out is not None:
+                    immediates.append(proc_out if proc_out != element_line else element_line)
+            elif self.mode == "enforce" and proc_out is None:
+                changed = True  # C3: a blocked request/notification element is dropped
             elif self.mode == "enforce" and proc_out is not None and proc_out != element_line:
                 output.append(json.loads(proc_out))
                 changed = True
@@ -1409,9 +1504,9 @@ class Proxy:
             self._outbox.extend((ln, None) for ln in immediates)
             self._outbox.extend(completed)
             return verdict, None
-        out_line = line
+        out_line: str | None = line
         if self.mode == "enforce" and changed:
-            out_line = json.dumps(output, ensure_ascii=False) + "\n"
+            out_line = (json.dumps(output, ensure_ascii=False) + "\n") if output else None
         return verdict, out_line
 
     def _take_outgoing(self) -> list[str]:
@@ -1627,31 +1722,34 @@ class Proxy:
 
     # -- B2: tool-integrity fingerprints ----------------------------------
 
-    def _process_notification(self, doc: dict, line: str) -> tuple[dict | None, str]:
-        """Note server-originated notifications (no id) in monitor/enforce.
+    def _process_notification(self, doc: dict, line: str) -> tuple[dict | None, str | None]:
+        """Scan server-originated notifications (no id) in monitor/enforce.
 
-        The one that matters is notifications/tools/list_changed — the
-        rug-pull's opening move: the server announces its tool list
-        changed. We never re-list on our own (that would change protocol
-        behavior), but the event is flagged here and the NEXT listing is
-        fingerprint-compared unconditionally, so the redefinition cannot
-        hide behind the notification going unseen.
+        Since C3 every notification carrying string values is scanned like any
+        other agent-readable text (e.g. logging data); enforce drops a BLOCKed
+        notification and masks REDACT/secrets in place.
+
+        notifications/tools/list_changed keeps its B2 note — the rug-pull's
+        opening move: the server announces its tool list changed. We never
+        re-list on our own (that would change protocol behavior), but the
+        event is flagged here and the NEXT listing is fingerprint-compared
+        unconditionally, so the redefinition cannot hide behind it.
         """
         method = doc.get("method")
+        data, out = self._process_unsolicited(doc, line, "notification")
         if method != "notifications/tools/list_changed":
-            return None, line
-        data = {
-            "action": ALLOW,
-            "notification": method,
-            "note": "server signaled a tool-list change; next tools/list "
-                    "response is fingerprint-compared (B2)",
-        }
+            return data, out
+        if data is None:
+            data = {"action": ALLOW}
+        data["notification"] = method
+        data["note"] = ("server signaled a tool-list change; next tools/list "
+                        "response is fingerprint-compared (B2)")
         print(
             "[agentshield] tool-integrity: server sent tools/list_changed "
             f"(mode={self.mode}) — next listing will be fingerprint-compared",
             file=sys.stderr,
         )
-        return data, line
+        return data, out
 
     # -- teardown ----------------------------------------------------------
 

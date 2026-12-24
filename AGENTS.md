@@ -1,10 +1,11 @@
 # AGENTS.md — briefing for AI coding agents
 
 > **Read this first in every session.** It replaces re-reading ~5,000 lines of code + docs.
-> Baseline 2026-12-24 (after C2): 262 tests green, ruff + mypy clean;
+> Baseline 2026-12-24 (after C3): 282 tests green, ruff + mypy clean;
 > benchmark 32 cases, every one judged on the agent-visible view AND the trace: 15/15 enforce ·
 > 8/8 monitor · 0/9 FP · 9/9 fully scanned (residual: under REDACT, >20 separate hidden segments
-> leave the tail — the per-rule cap). Review 2026-11-27: 2 of 15 repro checks remain (C3a, C3b).
+> leave the tail — the per-rule cap). Review 2026-11-27: 0 of 15 repro checks remain
+> (C3a/C3b closed Dec 24; A4/A5 still untested).
 >
 > **Rule: the code wins.** This file is a map, not the territory. Anything marked
 > *(verify)* changes often — check it before relying on it. If this file and the code
@@ -129,6 +130,19 @@ Deep dives when needed: `docs/ARCHITECTURE.md` (how it works), `docs/THREAT_MODE
   `forwarded` is the replacement. Monitor records the same verdict and leaves every byte
   untouched; passthrough zero added work; `RecursionError` caught in every parse path and in
   `_describe` (never-crash).
+- **C3 server-initiated frames (Dec 24):** every S2C frame is scanned. `_frame_leaves` walks
+  every string VALUE of a request/notification's non-envelope fields (`params` + extensions;
+  `jsonrpc`/`id`/`method` excluded; keys are addresses; binary `data` skipped); untracked
+  responses (unknown/duplicate id, initialize `instructions`) use `_payload_leaves`
+  (`result`/`error`). Same engine and 100 k fail-closed budget; hits carry `where` paths.
+  Enforce: BLOCK request → dropped (`withheld-request`); BLOCK notification / id-less object
+  → dropped (`withheld-notification`); BLOCK untracked response → synthetic JSON-RPC error
+  same id (`blocked`); REDACT/secrets → masked in place (`redacted`); clean frames
+  byte-identical; frames with no string values get no verdict (`notifications/tools/list_changed`
+  keeps its B2 note). A request whose id collides with a pending call never consumes it.
+  In batches blocked request/notification elements are dropped (all-blocked → nothing
+  written), untracked responses become same-id synthetic errors; monitor untouched;
+  passthrough zero added work. `tests/test_c3_server_messages.py` (20 incl. wire e2e).
 - **B1 + review-B2, tool definitions:** every string VALUE of a tool definition except `name`
   (title, annotations, inputSchema/outputSchema text incl. nested property descriptions,
   enum/default strings, `_meta`, `icons`) is ONE scanned buffer per definition, same engine,
@@ -198,7 +212,9 @@ REDACT/secrets in a hidden field, a hostile tool NAME, batches (C1 — in-proces
 wire e2e in `tests/test_c1_batches.py` + review repro only; the mcp SDK client does not
 exercise batch arrays), unparseable / scalar lines (C2 — `tests/test_c2_malformed_lines.py`,
 16 tests incl. wire e2e + review repro; no golden case, the mcp SDK client cannot parse a BOM
-line), server-initiated messages (C3 — still open).
+line), server-initiated requests/notifications and untracked responses (C3 —
+`tests/test_c3_server_messages.py`, 20 tests incl. wire e2e + review repro; no golden case,
+the mcp SDK client does not exercise server-initiated requests/notifications).
 The claim
 stays "blocked X of Y lab attacks".
 
@@ -249,8 +265,15 @@ description-budget fail-closed → landed with B2); **B2 FIXED 2026-12-02** (eve
   Request `id:null`; monitor records the verdict and leaves bytes untouched; passthrough
   zero added work; verdict has synthetic HIGH `malformed-frame` + raw text scanned for the
   record; trace `raw` original, `forwarded` replacement; `tests/test_c2_malformed_lines.py`,
-  16 tests incl. wire e2e; repro C2 "not reproduced"); 2 of the 15 repro checks remain —
-  C3a, C3b.
+  16 tests incl. wire e2e; repro C2 "not reproduced"); **C3 FIXED 2026-12-24** (every S2C
+  frame scanned: server-initiated requests/notifications via `_frame_leaves` over non-envelope
+  string values, untracked responses via `_payload_leaves`; enforce drops BLOCKed requests
+  `withheld-request` / notifications `withheld-notification`, replaces BLOCKed untracked
+  responses with a same-id synthetic JSON-RPC error `blocked`, masks REDACT/secrets in place
+  `redacted`; clean byte-identical; monitor untouched; passthrough zero work; batches drop
+  blocked request/notification elements; a request id never consumes a pending call;
+  `tests/test_c3_server_messages.py`, 20 tests incl. wire e2e; repro C3a/C3b "not
+  reproduced"); 0 of the 15 repro checks remain (A4/A5 untested).
 **A3b mask granularity — found Dec 2 by the benchmark marker check (not the review), FIXED
 the same day** (`scanner._segments`: `invisible-unicode` findings are whitespace-bounded
 segments, first→last invisible char; rule-specific by owner decision — no other rule, cap,

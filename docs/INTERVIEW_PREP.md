@@ -47,7 +47,9 @@ description was forwarded intact — fixed the same day, with the client's own r
 that a quarantined tool must stay withheld on every later listing. 32 cases are
 9 attacks plus ONE payload placed in three hidden fields plus three tool-definition cases —
 not 32 attacks, and not
-comprehensive injection detection. 262 automated tests, CI on Windows + Linux, Python 3.10-3.12.
+comprehensive injection detection. 282 automated tests, CI on Windows + Linux, Python 3.10-3.12.
+The external review's 15 reproduced findings are all closed with regression tests (0 reproduce;
+A4/A5 untested).
 
 ---
 

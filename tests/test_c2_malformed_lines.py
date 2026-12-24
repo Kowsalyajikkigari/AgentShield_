@@ -131,9 +131,12 @@ def test_enforce_s2c_scalar_json_is_invalid_request_not_forwarded(tmp_path: Path
 
 
 def test_enforce_s2c_valid_unknown_id_frame_is_still_forwarded_untouched(tmp_path: Path):
-    """Control: the malformed gate must not touch a valid JSON-RPC frame."""
+    """Control: the malformed gate must not touch a valid JSON-RPC frame
+    (C3 scans it — clean, so it still goes out byte-identical)."""
     line = _result(999, CLEAN)
-    assert _proxy(tmp_path)._process_response(line) == (None, line)
+    verdict, out = _proxy(tmp_path)._process_response(line)
+    assert out == line
+    assert verdict is not None and verdict["action"] == "ALLOW" and "enforced" not in verdict
 
 
 # -- S2C: monitor untouched, passthrough untouched ----------------------------

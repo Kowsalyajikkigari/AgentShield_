@@ -4,7 +4,7 @@
 > attack classes lives in `ATTACK_TAXONOMY.md` (Layers A–G); this document says
 > what we protect, from whom, under which assumptions — and, just as important,
 > what we explicitly do NOT protect.
-> Last synced: M8 hardening (Dec 2026, through review C2). Companion: `adr/001`, `ARCHITECTURE.md`.
+> Last synced: M8 hardening (Dec 2026, through review C3). Companion: `adr/001`, `ARCHITECTURE.md`.
 
 ---
 
@@ -72,6 +72,7 @@ except where the Proof column says otherwise.
 | B2 rug-pull redefinition | per-tool sha256 fingerprints over every scanned field (title/annotations included); a redefinition is replaced by the quarantine stub on EVERY later listing + calls quarantined | E9, E15 |
 | C1 JSON-RPC batch arrays (request or response) | each object element gets the single-frame treatment (scan + enforce + policy); non-object elements invalid, recorded, and in enforce replaced by `-32600` (nested arrays not recursed); reduced C2S batches held until every forwarded id is answered, then ONE response array; strongest ELEMENT action; clean batch byte-identical; monitor untouched | unit + raw-client wire e2e (`tests/test_c1_batches.py`, 42) + review repro — no golden case (the mcp SDK client does not exercise arrays) |
 | D4 malformed frames (review C2) | a line `json.loads` rejects (BOM, trailing data, raw control char, deep nesting → `RecursionError`) or a top-level scalar is BLOCKed with a synthetic HIGH `malformed-frame` hit; raw text still scanned for the record (same caps); enforce withholds it in both directions and answers with the spec's `-32700 Parse error` / `-32600 Invalid Request` (`id: null`) — `withheld-malformed`, trace `raw` original + `forwarded` replacement; monitor records the verdict and leaves bytes untouched; passthrough unchanged | `tests/test_c2_malformed_lines.py` (16: in-process + wire e2e) + review repro — no golden case (the mcp SDK client cannot parse a BOM line) |
+| C3 server-initiated requests/notifications and untracked responses (review C3, Dec 24) | every S2C frame is scanned with the same engine: requests/notifications over every string VALUE of non-envelope fields (`params` + extensions), untracked responses over every string VALUE of `result`/`error`; enforce drops a BLOCKed request (`withheld-request`) or notification (`withheld-notification`), replaces a BLOCKed untracked response with a same-id synthetic JSON-RPC error (`blocked`), masks REDACT/secrets in place (`redacted`); clean frames byte-identical; local/global caps and budget fail closed; monitor leaves bytes untouched; batches drop blocked request/notification elements | `tests/test_c3_server_messages.py` (20: in-process + wire e2e) + review repro — no golden case (the mcp SDK client does not exercise server-initiated requests/notifications) |
 | F1 excessive agency | policy.yaml tool allow/deny + arg rules, request-side BLOCK | e2e |
 | G1 secrets in transit | redaction patterns → `[REDACTED]`, secrets never decide action | E2, M2 |
 
@@ -89,7 +90,11 @@ exercise JSON-RPC arrays — so its evidence is `tests/test_c1_batches.py` (42 i
 + raw-client wire e2e tests) and the review repro (`C1` no longer reproduces). Likewise
 the C2 malformed-line fix (Dec 24) has no golden case — the mcp SDK client cannot parse
 a BOM line — so its evidence is `tests/test_c2_malformed_lines.py` (16 in-process + wire
-e2e tests) and the review repro (`C2` no longer reproduces).
+e2e tests) and the review repro (`C2` no longer reproduces). The C3 server-message fix
+(Dec 24) likewise has no golden case — the mcp SDK client does not exercise
+server-initiated requests/notifications — so its evidence is
+`tests/test_c3_server_messages.py` (20 in-process + wire e2e tests) and the review repro
+(`C3a`/`C3b` no longer reproduce; 0 of 15 findings remain, A4/A5 untested).
 
 ## 6. STRIDE over our boundary (interview view)
 
@@ -126,7 +131,7 @@ e2e tests) and the review repro (`C2` no longer reproduces).
 | R-5 | **Quarantine is name-based** — attacker renames the tool instead of redefining | renamed tool = new name → policy allow/deny applies; allowlists are the real control | documented |
 | R-6 | Enforce-mode BLOCK message is visible to the agent | by design (prevention, not notification) — message names rules, carries no payload | accepted |
 | R-7 | **Strings the scanner never sees**: text past the 100 k-char cap of ONE result or tool definition (frame flagged `truncated`); `image`/`audio` part `data` (schema base64 bytes the agent renders, never reads — A5 class); JSON object KEYS (owner decision D1, Dec 2: a model reads values, a key is normally a short identifier — a payload that is ONLY a key passes) | since Dec 2 (D3) a truncated tools/call result or error frame is never an ALLOW: monitor records `scan-budget-exceeded`, enforce withholds the whole frame (fail closed), so the cap can no longer hide a payload in enforce mode; since B2 (Dec 2) a truncated tool DEFINITION is never an ALLOW either: monitor records `scan-budget-exceeded` + `truncated`, enforce withholds the definition whole; keys, binary `data` and the tool NAME (never scanned, never rewritten — an identifier the client needs) remain a documented gap | cap: done for results and definitions (fail closed) · keys / binary `data` / tool name: accepted for v0.1, revisit with the A-group follow-up |
-| R-8 | **Review C3 still open (Dec 24):** server-initiated requests and ordinary notifications (e.g. `sampling/createMessage`, `notifications/message`) are forwarded unscanned in EVERY mode. C2 is fixed: unparseable and scalar lines are fail-closed in enforce (see D4 row). | C3a/C3b are the remaining 2 of 15 review repro checks, queued next (one per session, failing test first) | M8 — C3 |
+| R-8 | **C3 closed (Dec 24):** server-initiated requests/notifications and untracked responses are scanned and enforced with the same engine. Residual scope: only string VALUES are scanned (keys are addresses, D1), the `jsonrpc`/`id`/`method` envelope is not scanned, binary image/audio `data` is skipped, and an untracked response's payload follows the B1 `result`/`error` scope — text in non-standard top-level extensions rides unscanned; rules-v1's rule limits (R-1) apply unchanged | `_frame_leaves` + `_process_unsolicited` (`agentshield/proxy/proxy.py`); `tests/test_c3_server_messages.py` (20); review C3a/C3b no longer reproduce | done for v0.1; channel scope follows B1/R-7 |
 
 ## 9. Fail-mode policy
 
@@ -135,6 +140,7 @@ e2e tests) and the review repro (`C2` no longer reproduces).
 | Invalid policy at startup | **refuse to start** (fail-closed) | a typo must never silently weaken enforcement |
 | Server spawn failure | exit 127, trace records the attempt | loud, attributable |
 | Malformed / adversarial frames | recorded (`malformed`) + BLOCK verdict (`malformed-frame`), never crash; caps bound scan cost; enforce withholds and answers `-32700` / `-32600` (`id: null`), monitor records and forwards untouched, passthrough unchanged (review C2, Dec 24) | the proxy must outlive bad peers and never hand a parser differential to the agent |
+| Server-initiated request/notification or untracked response blocks (review C3, Dec 24) | enforce withholds: request/notification dropped, untracked response replaced by a same-id synthetic JSON-RPC error; monitor records the verdict and forwards untouched; passthrough unchanged | every S2C frame is inspected before the agent can read it |
 | Child ignores shutdown | stdin EOF → 3 s grace → kill | no orphans, no hangs |
 | A pump thread dies mid-session (unexpected exception) | every pump ends in `_shutdown()` → the session ends (fail-closed); the dead thread's traceback goes to stderr | an agent host can recover from "server went away", never from an endless wait |
 | The frame that trips a pump | **open gap:** processed before it is recorded, so it is absent from the trace (fix queued: record on failure) | evidence must survive our own failure |
