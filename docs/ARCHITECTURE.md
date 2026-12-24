@@ -3,8 +3,8 @@
 > How the proxy works, for a developer reading the code for the first time.
 > Companion docs: `adr/001-proxy-architecture.md` (the decision record),
 > `ATTACK_TAXONOMY.md` (what we defend against), `ROADMAP.md` (status).
-> Last synced: M6 (Nov 2026). If the code and this file disagree, the code wins —
-> then fix this file.
+> Last synced: M8 hardening (Dec 2026, through review A4/A5). If the code and this
+> file disagree, the code wins — then fix this file.
 
 ---
 
@@ -46,6 +46,11 @@ audit at a glance.
 | C2S | agent stdin → child stdin | can emit synthetic policy BLOCKs to our stdout; holds local replies of a reduced request batch until the server answers |
 | S2C | child stdout → agent stdout | scan + enforce rewrites happen here; held batch replies drain through the outbox |
 | stderr | child stderr → our stderr | diagnostics; **our stdout carries protocol ONLY** |
+
+All three pumps read through `_iter_frames` (review A4, Dec 24): `readline(MAX_FRAME_CHARS + 1)`
+with `MAX_FRAME_CHARS = 1_000_000`, so no peer can make the proxy buffer an unbounded line;
+an over-long frame is drained in bounded chunks and handled as malformed (monitor/passthrough
+stream every chunk through untouched).
 
 ## 3. Module map
 
@@ -154,6 +159,24 @@ work. In a batch, blocked request/notification elements are dropped (all-blocked
 line writes nothing), untracked responses become same-id synthetic errors, and clean
 elements are untouched.
 
+**Bounded reads, pending sets and batches (review A4, Dec 24):** `_iter_frames` reads
+with `readline(MAX_FRAME_CHARS + 1)` (cap 1,000,000 characters including the newline).
+A frame over the cap is drained in bounded chunks, never buffered whole, and treated as
+malformed: enforce withholds it and answers `-32700 Parse error` (`id: null`) on the
+receiving side (`withheld-malformed`, synthetic HIGH `malformed-frame`, raw text still
+scanned for the record); monitor records the verdict and streams every byte untouched;
+passthrough streams every byte untouched with no verdict. `_pending_calls` and
+`_pending_listings` are `_BoundedIdSet`s (FIFO cap `MAX_PENDING_IDS = 4096`): once full,
+the oldest id is evicted, and a late response for it is still scanned through C3's
+untracked-response path. `_pending_batches` is capped at `MAX_PENDING_BATCHES = 1024`;
+the oldest pending batch is dropped and recorded `batch-incomplete` (same shape as
+shutdown), its awaited ids unmapped.
+
+**Append-only trace (review A5, Dec 24):** `TraceRecorder` opens with `"a"` — an existing
+trace file is never truncated; a path collision appends a second
+`session_start`/`session_end` pair with both sessions' evidence intact. Default trace
+names include microseconds; `benchmarks/` and `demo/` clear their own trace dirs at start.
+
 ## 5. The scan pipeline (detection/scanner.py)
 
 **What a result contributes to the scan** (review 2026-11-27, B1; owner decisions
@@ -227,6 +250,7 @@ payload re-delivery).
 | `tools/list_changed` notification | — | flagged in trace (scanned since C3) | same (next listing fingerprint-compared) |
 | unparseable line / top-level JSON scalar (review C2) | forward untouched, zero verdict | verdict recorded (BLOCK, `malformed-frame`), bytes untouched | withheld both directions; answered with `-32700 Parse error` / `-32600 Invalid Request` (`id: null`); `withheld-malformed` |
 | server-initiated request / notification / untracked response (review C3) | forward untouched, zero verdict | verdict recorded, bytes untouched | BLOCK request/notification dropped (`withheld-request` / `withheld-notification`); BLOCK untracked response → synthetic JSON-RPC error same id (`blocked`); REDACT/secrets masked in place (`redacted`); clean frames byte-identical |
+| over-long frame (> 1,000,000 chars, review A4) | streamed through in chunks, zero verdict | verdict recorded (BLOCK, `malformed-frame`), bytes streamed through untouched | drained in chunks, withheld and answered `-32700 Parse error` (`id: null`), `withheld-malformed`; trace keeps a bounded prefix (`raw_truncated: true`, `raw_chars`) |
 
 Monitor's promise is absolute: **traffic bytes are never modified** in either
 direction — it is the measure-FP-before-enforcing deployment gate.
@@ -282,10 +306,18 @@ request/notification keeps `raw` + `verdict` with no `forwarded` (nothing reache
 agent); a rewritten untracked response/masked frame records `forwarded`; monitor frames
 always have `raw` only.
 
-Invariants: original bytes survive every rewrite; invalid JSON lines are recorded
-as `"type": "malformed"` (never crash; withheld in enforce since C2); the proxy's own exit code
-is normalized to 8-bit so `session_end.exit_code` always equals the real process
-status (POSIX signal deaths like -9 wrap to 247 at the OS boundary).
+A4 over-long frames are the ONE exception to `raw` holding every original byte: the
+record keeps a bounded prefix of the frame and adds `"raw_truncated": true` plus
+`"raw_chars": <full length including the newline>` (the line was never buffered whole).
+
+A5: the trace is opened in append mode (`"a"`), so an existing file is never truncated;
+a second session on the same path appends its own `session_start` / `session_end` pair.
+
+Invariants: original bytes survive every rewrite (except the declared over-long-frame
+prefix); invalid JSON lines are recorded as `"type": "malformed"` (never crash; withheld
+in enforce since C2); the proxy's own exit code is normalized to 8-bit so
+`session_end.exit_code` always equals the real process status (POSIX signal deaths
+like -9 wrap to 247 at the OS boundary).
 
 At-rest masking (R-4, M8): by explicit operator choice (`--mask-secrets`), the
 recorder masks the four secret patterns — plus a looser fragment tier, because
@@ -302,7 +334,8 @@ relaxed by explicit choice. Wire traffic is never affected.
 - Shutdown: agent hangs up (stdin EOF) → close child's stdin (polite stop) →
   3 s grace → `kill()` → 2 s wait. Child crash mid-session → exit code propagated,
   `session_end` still written, no hang. A pending request batch (C1) is dropped and
-  recorded as `batch-incomplete` (with the ids still awaited).
+  recorded as `batch-incomplete` (with the ids still awaited); the oldest batch is
+  dropped the same way when `MAX_PENDING_BATCHES = 1024` is exceeded (A4).
 - Pump failure: EVERY pump ends in `_shutdown()` — if the server→agent pump dies
   on an unexpected exception mid-frame, the child still gets stdin EOF and the
   session ends (fail-closed; the dead thread's traceback goes to stderr). Known
@@ -315,16 +348,19 @@ relaxed by explicit choice. Wire traffic is never affected.
   the budget follows the same rule — withheld whole, the tool stays listed.
 - Parser: a line `json.loads` rejects (BOM, trailing data, raw control char, deep
   nesting) or a scalar JSON value is a malformed frame (C2, Dec 24) — never forwarded
-  in enforce and never a crash.
+  in enforce and never a crash. A frame over `MAX_FRAME_CHARS` is drained in bounded
+  chunks and treated as malformed (A4, Dec 24); pending ids (cap 4096) and pending
+  batches (cap 1024) are bounded FIFO.
 
 ## 10. Known limits (honest scoreboard)
 
 stdio transport only (no HTTP/session concerns); `tools/*` channel only —
 `prompts/` and `resources/` payloads pass unscanned today (taxonomy B4, planned);
 no LLM-as-judge (rules-only v1 by scope cut); per-server policy only (no shared
-context isolation across servers); review C3 is handled (server-initiated
-requests/notifications and untracked responses are scanned and enforced), as are C1
-batches and C2 unparseable/scalar lines; scanning covers string VALUES of
+context isolation across servers); all 15 review findings are handled: C3
+server-initiated requests/notifications and untracked responses, C1 batches, C2
+unparseable/scalar lines, A4 bounded frame reads and pending sets, A5 append-only
+traces; scanning covers string VALUES of
 `result`/`error` on responses (non-standard top-level extensions outside `result`/
 `error`, JSON keys and binary `image`/`audio` data remain unscanned, R-7/R-8).
 Full list with reasons: `THREAT_MODEL.md`.
@@ -340,3 +376,4 @@ Full list with reasons: `THREAT_MODEL.md`.
 | Secrets never decide the action | masking ≠ blocking | redaction module |
 | Monitor never modifies bytes | trust before enforcement | proxy modes |
 | Trace keeps originals, rewrites ride in `forwarded` | auditability beats tidiness | ADR-001 |
+| Trace is append-only; an over-long frame keeps a declared bounded prefix (`raw_truncated`) | evidence survives path collisions; memory stays bounded | review A5 / A4 (Dec 24) |

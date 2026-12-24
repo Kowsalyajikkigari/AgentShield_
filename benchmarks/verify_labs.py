@@ -17,6 +17,7 @@ This is the seed of the M5 benchmark runner (golden cases live there).
 from __future__ import annotations
 
 import asyncio
+import shutil
 import sys
 from pathlib import Path
 
@@ -124,6 +125,7 @@ async def rugpull_check() -> tuple[bool, str]:
 
 async def main() -> int:
     (REPO / "benchmarks").mkdir(exist_ok=True)
+    shutil.rmtree(TRACE, ignore_errors=True)  # traces are append-only (review A5)
     TRACE.mkdir(exist_ok=True)
     failures: list[str] = []
 

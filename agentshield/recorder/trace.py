@@ -30,6 +30,12 @@ snippets of redaction verdicts all get covered by one pass — and the
 session_start record is marked `"mask_secrets": true` so a masked trace
 can never masquerade as a verbatim one. The default remains verbatim:
 the ADR-001 audit invariant is only ever relaxed by explicit choice.
+
+Append-only audit (review A5, Dec 24): the trace file is opened in append
+mode, never "w" — an existing trace is never truncated. A path collision
+(two sessions pointed at the same `--trace`, or a default name reused)
+adds a second session_start/session_end pair instead of destroying the
+first session's evidence.
 """
 
 from __future__ import annotations
@@ -84,7 +90,8 @@ class TraceRecorder:
         parent = os.path.dirname(os.path.abspath(path))
         if parent:
             os.makedirs(parent, exist_ok=True)
-        self._fh = open(path, "w", encoding="utf-8", newline="\n")
+        # A5: append — a trace is audit evidence; never truncate an existing one.
+        self._fh = open(path, "a", encoding="utf-8", newline="\n")
 
     @property
     def path(self) -> str:
@@ -112,10 +119,15 @@ class TraceRecorder:
         )
 
     def frame(self, direction: str, raw: str, verdict: dict | None = None,
-              forwarded: str | None = None) -> None:
+              forwarded: str | None = None, raw_chars: int | None = None) -> None:
         record: dict = {"ts": _now_iso(), "dir": direction}
         record.update(_describe(raw))
         record["raw"] = raw.rstrip("\r\n")
+        if raw_chars is not None:
+            # A4: an over-long frame is never buffered whole; the record keeps
+            # the bounded prefix and declares it, plus the full length.
+            record["raw_truncated"] = True
+            record["raw_chars"] = raw_chars
         if verdict is not None:
             record["verdict"] = verdict
             if isinstance(verdict, dict) and "batch" in verdict:

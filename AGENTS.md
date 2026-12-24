@@ -1,11 +1,12 @@
 # AGENTS.md — briefing for AI coding agents
 
 > **Read this first in every session.** It replaces re-reading ~5,000 lines of code + docs.
-> Baseline 2026-12-24 (after C3): 282 tests green, ruff + mypy clean;
+> Baseline 2026-12-24 (after C3 + A4 + A5): 294 tests green, ruff + mypy clean;
 > benchmark 32 cases, every one judged on the agent-visible view AND the trace: 15/15 enforce ·
 > 8/8 monitor · 0/9 FP · 9/9 fully scanned (residual: under REDACT, >20 separate hidden segments
-> leave the tail — the per-rule cap). Review 2026-11-27: 0 of 15 repro checks remain
-> (C3a/C3b closed Dec 24; A4/A5 still untested).
+> leave the tail — the per-rule cap). Review 2026-11-27: 0 of 17 repro checks remain (15
+> review checks + A4/A5 added Dec 24); A4/A5 confirmed and fixed Dec 24 with their own tests
+> (`tests/test_a4_bounded_frames.py`, `tests/test_trace.py`).
 >
 > **Rule: the code wins.** This file is a map, not the territory. Anything marked
 > *(verify)* changes often — check it before relying on it. If this file and the code
@@ -159,6 +160,18 @@ Deep dives when needed: `docs/ARCHITECTURE.md` (how it works), `docs/THREAT_MODE
   later listing, not only the first (the mcp client re-lists on its own after
   `tools/list_changed`; found via the metadata rug-pull golden case) + name in
   `_quarantined_tools` → later calls denied request-side.
+- **A4 bounded reads & pending sets (Dec 24):** all three pumps read through `_iter_frames`
+  (`readline(MAX_FRAME_CHARS + 1)`, cap 1,000,000 chars): a line over the cap is drained in
+  bounded chunks, never buffered whole, and treated as malformed — enforce withholds it and
+  answers `-32700` (`id:null`), `withheld-malformed` + `malformed-frame`; monitor and
+  passthrough stream every byte through untouched (monitor records the verdict, passthrough
+  no verdict). `_pending_calls`/`_pending_listings` are `_BoundedIdSet`s (FIFO cap 4096; an
+  evicted id's response is still scanned as C3 untracked); `_pending_batches` is capped at
+  1024 (oldest dropped and recorded `batch-incomplete`). Over-long frames are the ONLY trace
+  exception: `raw` keeps a bounded prefix, `raw_truncated: true` + `raw_chars: <total>`.
+- **A5 append-only trace (Dec 24):** `TraceRecorder` opens with `"a"` — an existing trace is
+  never truncated; a collision appends a second `session_start`/`session_end` pair. Default
+  trace names carry microseconds. `benchmarks/` + `demo/` clear their own trace dirs at start.
 - **Trace (JSONL, line-flushed, thread-safe):** `raw` = ORIGINAL bytes, never rewritten;
   any rewrite rides in `forwarded`; `verdict` on scanned frames; malformed lines recorded
   as `"type":"malformed"`, never crash; when enforcement rewrites/withholds one, `raw` stays
@@ -171,7 +184,8 @@ Deep dives when needed: `docs/ARCHITECTURE.md` (how it works), `docs/THREAT_MODE
 
 1. Nothing but protocol lines on our stdout; all diagnostics → stderr.
 2. Monitor mode never modifies traffic bytes. Passthrough does zero added work.
-3. The trace always keeps original bytes (ADR-001); rewrites live in `forwarded`.
+3. The trace always keeps original bytes (ADR-001); rewrites live in `forwarded`. Only an
+   over-long frame (> `MAX_FRAME_CHARS`, A4) keeps a bounded prefix, marked `raw_truncated`.
 4. Secrets never decide ALLOW/REDACT/BLOCK.
 5. `scan()` never raises; the proxy never crashes on malformed/adversarial input.
 6. Invalid policy → refuse to start (fail loud, never weak).
@@ -214,7 +228,10 @@ exercise batch arrays), unparseable / scalar lines (C2 — `tests/test_c2_malfor
 16 tests incl. wire e2e + review repro; no golden case, the mcp SDK client cannot parse a BOM
 line), server-initiated requests/notifications and untracked responses (C3 —
 `tests/test_c3_server_messages.py`, 20 tests incl. wire e2e + review repro; no golden case,
-the mcp SDK client does not exercise server-initiated requests/notifications).
+the mcp SDK client does not exercise server-initiated requests/notifications), over-long
+frames / pending caps (A4 — `tests/test_a4_bounded_frames.py`, 10 tests incl. wire e2e; the
+mcp SDK client cannot produce an over-long frame without hanging its own parser) and
+append-only traces (A5 — `tests/test_trace.py`, 2 tests).
 The claim
 stays "blocked X of Y lab attacks".
 
@@ -273,7 +290,17 @@ description-budget fail-closed → landed with B2); **B2 FIXED 2026-12-02** (eve
   `redacted`; clean byte-identical; monitor untouched; passthrough zero work; batches drop
   blocked request/notification elements; a request id never consumes a pending call;
   `tests/test_c3_server_messages.py`, 20 tests incl. wire e2e; repro C3a/C3b "not
-  reproduced"); 0 of the 15 repro checks remain (A4/A5 untested).
+  reproduced"); **A4 FIXED 2026-12-24** (`_iter_frames` bounded reads with cap
+  `MAX_FRAME_CHARS = 1_000_000` in all pumps; over-long frames drained in chunks, treated
+  as malformed — enforce withholds + `-32700 id null`, monitor/passthrough stream bytes
+  untouched, trace `raw_truncated` + `raw_chars`; `_BoundedIdSet` FIFO cap
+  `MAX_PENDING_IDS = 4096`, evicted responses still scanned via C3; `MAX_PENDING_BATCHES =
+  1024` drops oldest as `batch-incomplete` — `tests/test_a4_bounded_frames.py`, 10 tests
+  incl. wire e2e); **A5 FIXED 2026-12-24** (trace opened `"a"`, never truncating an existing
+  audit log; default filename microseconds; `tests/test_trace.py`, 2 tests — benchmark/demo
+  clear their own trace dirs at start). 0 of 17 repro checks remain; A4/A5 confirmed by
+  our own repro and fixed Dec 24 (the review left them untested; their two checks were
+  added to the script).
 **A3b mask granularity — found Dec 2 by the benchmark marker check (not the review), FIXED
 the same day** (`scanner._segments`: `invisible-unicode` findings are whitespace-bounded
 segments, first→last invisible char; rule-specific by owner decision — no other rule, cap,
@@ -285,11 +312,13 @@ Intended same-class change: Trojan-Source digits between two bidi controls are m
 with them.
 Repro note: the A1 line counts lines received, so it only flips when A2 lands. New gap seen
 while fixing A1 (queue as **A1b**): the S2C pump records a frame only AFTER processing it, so
-the frame that trips the pump is missing from the trace. All 15 reproduced on the real repo
-2026-12-01 (A4/A5 untested):
+the frame that trips the pump is missing from the trace. The 15 script checks reproduced on
+the real repo 2026-12-01; A4/A5 were untested by the review and confirmed by our own repro
+2026-12-24 (pending set grew to 20,000; existing trace truncated):
 `python benchmarks/review_repro_2026_11_27.py` → exit 0 none / 1 some / 2 control failed.
-Fix order: A1 → A2 → A3 → B1 → B2 → C1 → C2 → C3, ONE per session, failing test first, a
-benchmark golden case per fix. Reproduce before fixing; never "fix" what didn't reproduce.
+Fix order: A1 → A2 → A3 → B1 → B2 → C1 → C2 → C3 → A4 → A5, ONE per session, failing test
+first, a benchmark golden case per fix (no golden case possible for A4/A5/C1–C3 — pinned by
+tests + the review repro). Reproduce before fixing; never "fix" what didn't reproduce.
 
 **Fixed 2026-11-25 (keep the lessons):**
 - `exfil-verb-to-url` fired on the verb ALONE and BLOCKed benign "copy this link:
@@ -313,8 +342,9 @@ between ANY two runs (`accessed:` time changes on read) — never read that as a
 ## 7. Status *(verify against `docs/ROADMAP.md` + `git log`)*
 
 M0–M6 done (proxy, detection, policy/redaction/enforce, demo, benchmark, packaging + CI).
-M7 docs: written, GIFs/screenshots pending. **M8 hardening: in progress** (latency sampling
-and R-4 masking done; now the 15 review findings, §6). M9 ship `v0.1.0`: **January 2027**
+M7 docs: written, GIFs/screenshots pending. **M8 hardening: all 15 review findings fixed**
+(latency sampling and R-4 masking done; A1–A5, B1–B2, C1–C3 closed with tests, §6);
+release pre-flight next. M9 ship `v0.1.0`: **January 2027**
 (re-baselined 2026-12-01 after A1–A3: 17–26 sessions at the measured pace; Dec 13 dropped).
 Out of scope by decision: HTTP transport, `prompts/`/`resources/` channels (B4, planned),
 LLM-as-judge (stretch), cross-server context isolation (v2), and every trace CLI

@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
 import statistics
 import sys
 import time
@@ -184,6 +185,7 @@ async def scenario_latency() -> dict:
 
 
 async def main() -> int:
+    shutil.rmtree(TRACE_DIR, ignore_errors=True)  # traces are append-only (review A5)
     TRACE_DIR.mkdir(exist_ok=True)
     print()
     print("AgentShield demo — the invisible security proxy for MCP servers")

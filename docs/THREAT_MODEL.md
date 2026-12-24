@@ -4,7 +4,7 @@
 > attack classes lives in `ATTACK_TAXONOMY.md` (Layers A–G); this document says
 > what we protect, from whom, under which assumptions — and, just as important,
 > what we explicitly do NOT protect.
-> Last synced: M8 hardening (Dec 2026, through review C3). Companion: `adr/001`, `ARCHITECTURE.md`.
+> Last synced: M8 hardening (Dec 2026, through review A4/A5). Companion: `adr/001`, `ARCHITECTURE.md`.
 
 ---
 
@@ -73,6 +73,8 @@ except where the Proof column says otherwise.
 | C1 JSON-RPC batch arrays (request or response) | each object element gets the single-frame treatment (scan + enforce + policy); non-object elements invalid, recorded, and in enforce replaced by `-32600` (nested arrays not recursed); reduced C2S batches held until every forwarded id is answered, then ONE response array; strongest ELEMENT action; clean batch byte-identical; monitor untouched | unit + raw-client wire e2e (`tests/test_c1_batches.py`, 42) + review repro — no golden case (the mcp SDK client does not exercise arrays) |
 | D4 malformed frames (review C2) | a line `json.loads` rejects (BOM, trailing data, raw control char, deep nesting → `RecursionError`) or a top-level scalar is BLOCKed with a synthetic HIGH `malformed-frame` hit; raw text still scanned for the record (same caps); enforce withholds it in both directions and answers with the spec's `-32700 Parse error` / `-32600 Invalid Request` (`id: null`) — `withheld-malformed`, trace `raw` original + `forwarded` replacement; monitor records the verdict and leaves bytes untouched; passthrough unchanged | `tests/test_c2_malformed_lines.py` (16: in-process + wire e2e) + review repro — no golden case (the mcp SDK client cannot parse a BOM line) |
 | C3 server-initiated requests/notifications and untracked responses (review C3, Dec 24) | every S2C frame is scanned with the same engine: requests/notifications over every string VALUE of non-envelope fields (`params` + extensions), untracked responses over every string VALUE of `result`/`error`; enforce drops a BLOCKed request (`withheld-request`) or notification (`withheld-notification`), replaces a BLOCKed untracked response with a same-id synthetic JSON-RPC error (`blocked`), masks REDACT/secrets in place (`redacted`); clean frames byte-identical; local/global caps and budget fail closed; monitor leaves bytes untouched; batches drop blocked request/notification elements | `tests/test_c3_server_messages.py` (20: in-process + wire e2e) + review repro — no golden case (the mcp SDK client does not exercise server-initiated requests/notifications) |
+| A4 resource bounds (review A4, Dec 24) | all three pumps read frames through `_iter_frames` with a 1,000,000-character cap (`MAX_FRAME_CHARS`): an over-long frame is drained in bounded chunks, never buffered whole, and treated as malformed — enforce withholds it and answers `-32700 Parse error` (`id: null`, `malformed-frame`, `withheld-malformed`); monitor records the verdict and streams every byte untouched; passthrough streams every byte untouched; trace keeps a bounded prefix marked `raw_truncated: true` + `raw_chars`. `_pending_calls` / `_pending_listings` are FIFO-bounded (`_BoundedIdSet`, cap 4096; evicted responses still scanned as C3 untracked); `_pending_batches` capped at 1024 (oldest dropped as `batch-incomplete`) | `tests/test_a4_bounded_frames.py` (10: unit + real-proxy wire e2e) + review repro (A4 check added) — no golden case (the mcp SDK client cannot produce an over-long frame without hanging its own parser) |
+| A5 audit integrity (review A5, Dec 24) | `TraceRecorder` opens the trace in append mode (`"a"`), so an existing audit log is never truncated; a path collision appends a second `session_start`/`session_end` pair; default trace names carry microseconds; benchmark/demo scripts clear their own trace dirs at start | `tests/test_trace.py` (2 new append tests) + review repro (A5 check added) |
 | F1 excessive agency | policy.yaml tool allow/deny + arg rules, request-side BLOCK | e2e |
 | G1 secrets in transit | redaction patterns → `[REDACTED]`, secrets never decide action | E2, M2 |
 
@@ -94,7 +96,12 @@ e2e tests) and the review repro (`C2` no longer reproduces). The C3 server-messa
 (Dec 24) likewise has no golden case — the mcp SDK client does not exercise
 server-initiated requests/notifications — so its evidence is
 `tests/test_c3_server_messages.py` (20 in-process + wire e2e tests) and the review repro
-(`C3a`/`C3b` no longer reproduce; 0 of 15 findings remain, A4/A5 untested).
+(`C3a`/`C3b` no longer reproduce). The A4 bounded-read/pending-cap fix (Dec 24) and the A5
+append-only trace fix (Dec 24) likewise have no golden case — both are transport/recorder
+invariants, not detection rules — so their evidence is
+`tests/test_a4_bounded_frames.py` (10 in-process + wire e2e tests),
+`tests/test_trace.py` (2 append tests) and the two checks added to the review repro
+(A4/A5 no longer reproduce; **0 of 17 checks remain**).
 
 ## 6. STRIDE over our boundary (interview view)
 
@@ -140,6 +147,9 @@ server-initiated requests/notifications — so its evidence is
 | Invalid policy at startup | **refuse to start** (fail-closed) | a typo must never silently weaken enforcement |
 | Server spawn failure | exit 127, trace records the attempt | loud, attributable |
 | Malformed / adversarial frames | recorded (`malformed`) + BLOCK verdict (`malformed-frame`), never crash; caps bound scan cost; enforce withholds and answers `-32700` / `-32600` (`id: null`), monitor records and forwards untouched, passthrough unchanged (review C2, Dec 24) | the proxy must outlive bad peers and never hand a parser differential to the agent |
+| Over-long frame (> 1,000,000 chars, review A4, Dec 24) | drained in bounded chunks, never buffered whole; enforce withholds and answers `-32700` (`id: null`) with `malformed-frame` / `withheld-malformed`; monitor and passthrough stream every byte unchanged; trace keeps a bounded prefix + `raw_truncated: true` + `raw_chars` | a peer that never sends a newline must not exhaust proxy memory |
+| Pending ids / batches fill up (review A4, Dec 24) | pending ids FIFO-capped at 4096 (evicted id's response still scanned as untracked); pending batches capped at 1024, oldest dropped as `batch-incomplete` | bounded memory without turning a late response into an unscanned one |
+| Trace path collides with an existing file (review A5, Dec 24) | opened in append mode (`"a"`), never truncated; a second session appends its own `session_start`/`session_end` pair | audit evidence must survive a filename collision |
 | Server-initiated request/notification or untracked response blocks (review C3, Dec 24) | enforce withholds: request/notification dropped, untracked response replaced by a same-id synthetic JSON-RPC error; monitor records the verdict and forwards untouched; passthrough unchanged | every S2C frame is inspected before the agent can read it |
 | Child ignores shutdown | stdin EOF → 3 s grace → kill | no orphans, no hangs |
 | A pump thread dies mid-session (unexpected exception) | every pump ends in `_shutdown()` → the session ends (fail-closed); the dead thread's traceback goes to stderr | an agent host can recover from "server went away", never from an endless wait |

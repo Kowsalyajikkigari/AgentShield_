@@ -61,6 +61,36 @@ class TestTraceRecorder:
         assert all(r["ts"].endswith("Z") or "+00:00" in r["ts"] for r in records)
 
 
+class TestTraceAppend:
+    """A5: the trace is an audit log — an existing trace file is NEVER truncated."""
+
+    def test_existing_trace_is_appended_never_overwritten(self, tmp_path):
+        path = tmp_path / "trace.jsonl"
+        old = {"event": "session_start", "argv": ["old-server"], "pid": 1}
+        path.write_text(json.dumps(old) + "\n", encoding="utf-8")
+        rec = TraceRecorder(str(path))
+        rec.session_start(argv=["new-server"], pid=2)
+        rec.frame("S2C", '{"jsonrpc":"2.0","id":1,"result":{}}\n')
+        rec.close()
+        records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+        assert records[0]["argv"] == ["old-server"], "prior audit records must survive"
+        assert records[1]["argv"] == ["new-server"]
+        assert records[2]["id"] == 1
+
+    def test_two_sessions_same_path_both_preserved(self, tmp_path):
+        path = tmp_path / "trace.jsonl"
+        for pid in (1, 2):
+            rec = TraceRecorder(str(path))
+            rec.session_start(argv=["server"], pid=pid)
+            rec.session_end(exit_code=0, frames=0)
+            rec.close()
+        records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+        starts = [r for r in records if r.get("event") == "session_start"]
+        ends = [r for r in records if r.get("event") == "session_end"]
+        assert [r["pid"] for r in starts] == [1, 2]
+        assert len(ends) == 2
+
+
 class TestMaskSecrets:
     """R-4 opt-in at-rest masking: default stays verbatim (ADR-001),
     --mask-secrets masks secrets everywhere they hide in a record —

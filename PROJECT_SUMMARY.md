@@ -73,7 +73,9 @@ benchmark of malicious servers."
 | JSON-RPC batch arrays (review C1) | ✅ Working (per-element scan/policy/enforce both directions; reduced request batch answered with one array; 42 tests incl. wire e2e) |
 | Unparseable / scalar JSON lines (review C2) | ✅ Working (withheld in enforce both directions, answered `-32700`/`-32600`; monitor records verdict and leaves bytes untouched; passthrough unchanged; 16 tests incl. wire e2e) |
 | Server-initiated requests/notifications + untracked responses (review C3) | ✅ Working (every S2C frame scanned: BLOCK drops a request/notification, replaces an untracked response with a same-id synthetic error; REDACT/secrets masked in place; clean byte-identical; monitor untouched; passthrough unchanged; 20 tests incl. wire e2e) |
-| External code review 2026-11-27 (15 reproduced findings) | ✅ A1–A3, A3b, B1, B2, C1, C2, C3 fixed with tests; 0 of 15 repro checks remain; A4/A5 untested |
+| Bounded frame reads + pending sets (review A4) | ✅ Working (`_iter_frames` cap 1,000,000 chars; over-long frames drained in chunks, withheld with `-32700` in enforce, streamed untouched in monitor/passthrough, trace bounded prefix + `raw_truncated`/`raw_chars`; pending ids FIFO-capped at 4096 with evicted responses still scanned as untracked; pending batches capped at 1024; 10 tests incl. wire e2e) |
+| Append-only traces (review A5) | ✅ Working (`TraceRecorder` opens `"a"`, never truncates an existing audit log; default trace names include microseconds; benchmark/demo scripts clear their own trace dirs at start; 2 new append tests) |
+| External code review 2026-11-27 (15 findings) | ✅ A1–A3, A3b, B1, B2, C1, C2, C3, A4, A5 fixed with tests; 0 of 17 repro checks remain (15 review checks + A4/A5 checks added Dec 24) |
 | Full session recording (JSONL traces, original bytes + verdicts) | ✅ Working |
 | Benchmark with measured defense rate | ✅ **15/15 attacks caught, 8/8 monitor (trace-verified), 0/9 FP, ~1–2 ms overhead** — 32 golden cases = 9 attacks + ONE A2 payload in 3 of the 4 review-B1 locations (`structuredContent`, embedded resource text, `resource_link` description) + 3 tool-definition cases (payload in title/annotations/schema behind an honest description; a definition over the scan budget; a metadata-only rug pull) + twins, each judged on the agent-visible response AND the proxy trace; A3b zero-width text is masked as whole segments (Dec 2; residual: the 20-segment cap under REDACT); every field of a tool definition except its name is scanned since review B2 (Dec 2); JSON-RPC `error` frames are unit + review-repro evidence only |
 | Packaging + CI (pyproject, GitHub Actions: ruff + mypy + pytest on ubuntu/windows × 3.10/3.12) | ✅ Done (M6, Nov 23) |
@@ -84,10 +86,10 @@ MCP protocol, and the benchmark suite measures it — 9 of 9 attack servers
 caught with zero false positives and about 2 ms overhead (every lab's payload
 sits in `content[].text` or a tool `description`; other channels are being
 hardened). Packaging, CI and the core docs are done; what remains before the
-public v0.1.0 is a hardening pass against an external code review (15 repro
-checks: hang/DoS, scanner coverage gaps, unscanned frame types — all 15 are
-closed with regression tests; A4/A5 untested) with benchmark cases, screenshots,
-and the release."
+public v0.1.0 is a hardening pass against an external code review (15
+findings: hang/DoS, scanner coverage gaps, unscanned frame types, unbounded
+buffers, trace truncation — all closed with regression tests, 0 of 17 repro
+checks remain) with benchmark cases, screenshots, and the release."
 
 ## 5. Skills / keywords this project demonstrates
 

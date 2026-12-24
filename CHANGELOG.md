@@ -361,6 +361,44 @@ The benchmark numbers quoted are reproducible via `python benchmarks/run_bench.p
     case (the mcp SDK client does not exercise server-initiated requests/notifications;
     wire tests cover the transport). Docs synced: AGENTS, README, THREAT_MODEL,
     ARCHITECTURE, ROADMAP, ATTACK_TAXONOMY, PROJECT_SUMMARY, INTERVIEW_PREP, REVIEW fix log.
+- proxy (review A4 — unbounded line size and unbounded pending-id sets; fixed Dec 24, after
+  our own repro confirmed the pending set grew to 20,000 ids; the review left it untested):
+  - **bounded frame reads:** all three pumps read through `_iter_frames`
+    (`readline(MAX_FRAME_CHARS + 1)`, cap 1,000,000 characters including the newline), so
+    a peer that never sends a newline can no longer make the proxy buffer an unbounded
+    line. An over-long frame is drained in bounded chunks, never held whole, and treated
+    as malformed: enforce withholds it and answers `-32700 Parse error` (`id: null`) on
+    the receiving side with a synthetic HIGH `malformed-frame` hit and
+    `enforced: "withheld-malformed"` (raw text scanned for the record, same caps); monitor
+    records the verdict and streams every byte through untouched; passthrough streams
+    every byte untouched with no verdict. The trace keeps a bounded prefix of the frame
+    (the ONLY relaxation of ADR-001's original-bytes rule) marked `raw_truncated: true`
+    with the full `raw_chars`.
+  - **bounded pending state:** `_pending_calls` / `_pending_listings` are `_BoundedIdSet`s
+    (FIFO cap `MAX_PENDING_IDS = 4096`); the oldest id is evicted when full, and a late
+    response for an evicted id is still scanned through the C3 untracked-response path.
+    Pending C1 request batches are capped at `MAX_PENDING_BATCHES = 1024`: the oldest is
+    dropped and recorded `batch-incomplete` (same shape as shutdown), its awaited ids
+    unmapped.
+  - **tests:** `tests/test_a4_bounded_frames.py` (10: bounded-reader unit tests incl. the
+    exact-limit boundary and drain-then-next-line, FIFO pending caps, evicted-response
+    still scanned, batch cap, plus real-proxy wire e2e for over-long S2C and C2S frames in
+    enforce/monitor/passthrough). Full suite 294 green, ruff + mypy clean. Review repro
+    (now 17 checks: A4/A5 checks added): A4 → `not reproduced`, 4/4 controls ok
+    (**0 of 17 remain**). Benchmark unchanged: 32 cases 15/15 · 8/8 · 0/9 · 9/9, exit 0 —
+    no golden case (the mcp SDK client cannot produce an over-long frame without hanging
+    its own parser; wire tests cover the transport).
+- recorder (review A5 — `TraceRecorder` opening with `"w"`; fixed Dec 24, confirmed by our
+  own repro: an existing trace was destroyed when a recorder was constructed on the same
+  path): `agentshield/recorder/trace.py` opens with `"a"`, so an existing trace is never
+  truncated — a path collision appends a second `session_start`/`session_end` pair and
+  keeps both sessions' evidence. Default trace filenames now include microseconds
+  (`%Y%m%d-%H%M%S-%f`) to avoid same-second collisions; `benchmarks/run_bench.py`,
+  `benchmarks/verify_labs.py` and `demo/run_demo.py` clear their own trace dirs at start
+  because traces are append-only now. Tests: `tests/test_trace.py` (2 new: existing trace
+  appended never overwritten; two sessions on the same path both preserved). Docs synced:
+  AGENTS, README, THREAT_MODEL, ARCHITECTURE, ROADMAP, ATTACK_TAXONOMY, PROJECT_SUMMARY,
+  INTERVIEW_PREP, REVIEW fix log.
 - detection: `exfil-verb-to-url` false positive — the rule fired on the verb
   ALONE, so ordinary tool text ("Copy this link to invite your team: https://…",
   "Upload your CSV to https://…", "Export … https://…") was BLOCKed at high

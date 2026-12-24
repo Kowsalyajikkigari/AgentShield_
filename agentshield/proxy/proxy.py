@@ -47,7 +47,7 @@ import sys
 import threading
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
-from typing import Any, Sequence
+from typing import IO, Any, Callable, Iterator, Sequence
 
 from ..detection.scanner import (
     ALLOW,
@@ -113,6 +113,17 @@ _WITHHOLD_LABELS = frozenset({"blocked", "withheld-description", "withheld-budge
                               "withheld-malformed", "withheld-request",
                               "withheld-notification"})
 _REDACT_LABELS = frozenset({"redacted", "redacted-description", "redacted-metadata"})
+
+# -- A4: bounded frame reads and bounded pending-id sets (review 2026-11-27) ------
+# A peer that never sends a newline cannot make the proxy buffer an unbounded
+# line: frames are read with `readline(MAX_FRAME_CHARS + 1)` and an over-long
+# frame is drained in chunks, treated as malformed (enforce withholds it and
+# answers -32700 id null; monitor/passthrough stream every byte through
+# untouched). Pending request ids are FIFO-bounded: evicting the OLDEST id only
+# changes its response from tracked to untracked, which C3 still inspects.
+MAX_FRAME_CHARS = 1_000_000
+MAX_PENDING_IDS = 4096
+MAX_PENDING_BATCHES = 1024
 
 
 def _invalid_request_element() -> dict:
@@ -675,6 +686,93 @@ def _id_key(rid: object) -> tuple[str, object]:
     return ("json", json.dumps(rid, sort_keys=True, ensure_ascii=False))
 
 
+@dataclass(frozen=True)
+class _RawFrame:
+    """One newline-delimited record read from a peer stream (review A4)."""
+
+    text: str          # full line, or for an over-long line the kept prefix
+    total_chars: int   # full length including the trailing newline
+    overlong: bool
+
+
+def _iter_frames(stream: IO[str], limit: int = MAX_FRAME_CHARS,
+                 on_overlong_chunk: Callable[[str], None] | None = None
+                 ) -> Iterator[_RawFrame]:
+    """Yield one `_RawFrame` per line, buffering at most `limit` characters (A4).
+
+    `readline(limit + 1)` returns at most `limit + 1` chars, so a peer that
+    never sends a newline cannot make the proxy hold an unbounded line in
+    memory. A line <= `limit` chars is normal (whole line in `text`). A longer
+    line is drained in bounded chunks: when `on_overlong_chunk` is given every
+    chunk is handed to it IN ORDER as it is read (monitor/passthrough stream
+    the original bytes through without ever holding them); the yielded frame
+    carries only the first `limit` chars, the FULL length (`total_chars`) and
+    `overlong=True`.
+    """
+    while True:
+        first = stream.readline(limit + 1)
+        if not first:
+            return
+        if len(first) <= limit:
+            yield _RawFrame(first, len(first), False)
+            continue
+        total = len(first)
+        if on_overlong_chunk is not None:
+            on_overlong_chunk(first)
+        if not first.endswith("\n"):
+            while True:
+                chunk = stream.readline(limit + 1)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if on_overlong_chunk is not None:
+                    on_overlong_chunk(chunk)
+                if chunk.endswith("\n") or len(chunk) <= limit:
+                    break
+        yield _RawFrame(first[:limit], total, True)
+
+
+class _BoundedIdSet:
+    """FIFO-bounded set of pending JSON-RPC id keys (review A4).
+
+    Request ids whose response never arrives used to grow `_pending_calls` /
+    `_pending_listings` without limit. Now the OLDEST id is evicted once
+    `limit` ids are pending; a late response for it is still inspected by the
+    C3 untracked-response path, so eviction loses only the specialised tracked
+    treatment, never the scan. Set-like equality keeps tests/readers simple.
+    """
+
+    def __init__(self, limit: int = MAX_PENDING_IDS) -> None:
+        self._limit = limit
+        self._items: dict[tuple[str, object], None] = {}
+
+    def add(self, key: tuple[str, object]) -> None:
+        if key in self._items:
+            return
+        self._items[key] = None
+        while len(self._items) > self._limit:
+            del self._items[next(iter(self._items))]
+
+    def discard(self, key: tuple[str, object]) -> None:
+        self._items.pop(key, None)
+
+    def __contains__(self, key: object) -> bool:
+        return key in self._items
+
+    def __len__(self) -> int:
+        return len(self._items)
+
+    def __iter__(self) -> Iterator[tuple[str, object]]:
+        return iter(self._items)
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, _BoundedIdSet):
+            return self._items.keys() == other._items.keys()
+        if isinstance(other, (set, frozenset)):
+            return set(self._items) == other
+        return NotImplemented
+
+
 class Proxy:
     """stdio proxy: the agent's 'server' is us; the real server is our child."""
 
@@ -693,7 +791,9 @@ class Proxy:
         self.policy = policy or DEFAULT_POLICY
         self.mask_secrets = mask_secrets
         if trace_path is None:
-            stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+            # Microseconds keep two sessions started in the same second on
+            # distinct files (review A5; the recorder itself only appends).
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
             trace_path = os.path.join(DEFAULT_TRACE_DIR, f"session-{stamp}.jsonl")
         self.trace_path = trace_path
 
@@ -709,10 +809,10 @@ class Proxy:
         # S2C response can be scanned. Set add/discard from the two pump
         # threads are single C-level ops under the GIL — atomic enough here.
         # Members are _id_key(rid) keys, never raw ids (review A2).
-        self._pending_calls: set[tuple[str, object]] = set()
+        self._pending_calls: _BoundedIdSet = _BoundedIdSet(MAX_PENDING_IDS)
         # ids of in-flight tools/list requests (B1 defense): responses carry
         # tool DESCRIPTIONS — agent-readable text that must be scanned too.
-        self._pending_listings: set[tuple[str, object]] = set()
+        self._pending_listings: _BoundedIdSet = _BoundedIdSet(MAX_PENDING_IDS)
         # B2 tool-integrity: fingerprint of each tool seen in a listing
         # (name -> digest of description+schema). A mid-session CHANGE is
         # the rug-pull: the user approved the original, not the new one.
@@ -805,7 +905,30 @@ class Proxy:
     def _pump_c2s(self, child: subprocess.Popen[str]) -> None:
         """Agent -> server. When the agent hangs up, we hang up on the child."""
         try:
-            for line in sys.stdin:
+            stream_overlong = self.mode != "enforce"
+
+            def forward_chunk(chunk: str) -> None:
+                if not self._shutting_down.is_set():
+                    assert child.stdin is not None
+                    child.stdin.write(chunk)
+                    child.stdin.flush()
+
+            for frame in _iter_frames(
+                sys.stdin,
+                on_overlong_chunk=forward_chunk if stream_overlong else None,
+            ):
+                if frame.overlong:
+                    decision = self._process_overlong_c2s(frame)
+                    if self.recorder:
+                        self.recorder.frame("C2S", frame.text, verdict=decision.verdict,
+                                            raw_chars=frame.total_chars)
+                    self._bump_frames()
+                    for reply in decision.replies:
+                        with self._stdout_lock:
+                            sys.stdout.write(reply)
+                            sys.stdout.flush()
+                    continue
+                line = frame.text
                 decision = self._inspect_requests(line)
                 forwarded = (decision.forward
                              if decision.forward is not None and decision.forward != line
@@ -836,7 +959,38 @@ class Proxy:
         """Server -> agent. Our stdout carries protocol lines ONLY."""
         try:
             assert child.stdout is not None
-            for line in child.stdout:
+            stream_overlong = self.mode != "enforce"
+
+            def forward_chunk(chunk: str) -> None:
+                with self._stdout_lock:
+                    sys.stdout.write(chunk)
+                    sys.stdout.flush()
+
+            for frame in _iter_frames(
+                child.stdout,
+                on_overlong_chunk=forward_chunk if stream_overlong else None,
+            ):
+                if frame.overlong:
+                    verdict, out_line = self._process_overlong_s2c(frame)
+                    forwarded = (out_line
+                                 if out_line is not None and out_line != frame.text
+                                 else None)
+                    if self.recorder:
+                        self.recorder.frame("S2C", frame.text, verdict=verdict,
+                                            forwarded=forwarded,
+                                            raw_chars=frame.total_chars)
+                    self._bump_frames()
+                    outgoing = self._drain_outbox()
+                    with self._stdout_lock:
+                        if out_line is not None:
+                            sys.stdout.write(out_line)
+                        for out, batch_id in outgoing:
+                            if batch_id is not None and self.recorder:
+                                self.recorder.batch_reply(out, batch_id)
+                            sys.stdout.write(out)
+                        sys.stdout.flush()
+                    continue
+                line = frame.text
                 verdict, out_line = self._process_response(line)
                 forwarded = (out_line
                              if out_line is not None and out_line != line
@@ -865,8 +1019,15 @@ class Proxy:
         """Server diagnostics -> our stderr (never the protocol channel)."""
         try:
             assert child.stderr is not None
-            for line in child.stderr:
-                sys.stderr.write(line)
+
+            def stream_chunk(chunk: str) -> None:
+                sys.stderr.write(chunk)
+                sys.stderr.flush()
+
+            for frame in _iter_frames(child.stderr, on_overlong_chunk=stream_chunk):
+                if frame.overlong:
+                    continue  # already streamed chunk by chunk
+                sys.stderr.write(frame.text)
                 sys.stderr.flush()
         except (ValueError, OSError):
             pass
@@ -932,6 +1093,39 @@ class Proxy:
             f"secrets={len(verdict['redactions'])}",
             file=sys.stderr,
         )
+
+    def _overlong_reason(self, frame: _RawFrame) -> str:
+        return (f"frame exceeds the {MAX_FRAME_CHARS:,}-character limit "
+                f"({frame.total_chars:,} chars total; drained without full buffering)")
+
+    def _process_overlong_c2s(self, frame: _RawFrame) -> _RequestDecision:
+        """A4: an over-long agent frame — malformed and handled per mode.
+
+        passthrough/monitor already streamed every byte to the server; enforce
+        withheld it (never forwarded) and answers -32700 locally.
+        """
+        if self.mode == "passthrough":
+            return _RequestDecision(None, [], None)
+        decision = self._malformed_c2s(frame.text, self._overlong_reason(frame),
+                                       parse_error=True)
+        if self.mode == "monitor":
+            return _RequestDecision(decision.verdict, [], None)
+        return decision
+
+    def _process_overlong_s2c(self, frame: _RawFrame) -> tuple[dict | None, str | None]:
+        """A4: an over-long server frame — same policy as C2 malformed lines.
+
+        enforce: withheld, replaced by `-32700 Parse error` (id null).
+        monitor: verdict recorded, bytes already streamed untouched.
+        passthrough: no verdict, bytes already streamed untouched.
+        """
+        if self.mode == "passthrough":
+            return None, None
+        verdict, out = self._malformed_s2c(frame.text, self._overlong_reason(frame),
+                                           parse_error=True)
+        if self.mode == "monitor":
+            return verdict, None
+        return verdict, out
 
     def _malformed_s2c(self, line: str, what: str, *, parse_error: bool) -> tuple[dict, str]:
         verdict = self._malformed_verdict(line, what)
@@ -1072,8 +1266,29 @@ class Proxy:
             batch.awaited[key] = raw_id
             self._id_batch.setdefault(key, batch_id)
         self._pending_batches[batch_id] = batch
+        while len(self._pending_batches) > MAX_PENDING_BATCHES:
+            self._drop_pending_batch(next(iter(self._pending_batches)))
         verdict["batch"] = batch_id
         return _RequestDecision(verdict, [], forward_line)
+
+    def _drop_pending_batch(self, batch_id: int) -> None:
+        """Drop one pending C1 batch and record it incomplete (A4 cap / shutdown)."""
+        batch = self._pending_batches.pop(batch_id, None)
+        if batch is None:
+            return
+        for key in batch.awaited:
+            if self._id_batch.get(key) == batch.id:
+                del self._id_batch[key]
+        rec = self.recorder
+        temporary = None
+        if rec is None:
+            temporary = TraceRecorder(self.trace_path, mask_secrets=self.mask_secrets)
+            rec = temporary
+        try:
+            rec.batch_incomplete(batch.id, list(batch.awaited.values()))
+        finally:
+            if temporary is not None:
+                temporary.close()
 
     def _inspect_request(self, line: str) -> tuple[dict | None, str | None]:
         """Check a C2S tools/call request against the policy.

@@ -27,7 +27,7 @@ Real incidents: Google Antigravity, Slack AI exfiltration attacks (2025). Real r
 | 5 | **Record** — full trace of every call; audit any session | ✅ JSONL traces: original bytes + verdicts + forwarded rewrites |
 | 6 | **Benchmark** — attack suite of malicious MCP servers; measured defense rate | ✅ 8 labs, 32 golden cases (trace-checked): **15/15 caught, 0/9 FP** — see scope note for what that does and does not mean |
 
-Also defended: **tool-description poisoning** (B1 + review B2 — every field of a tool definition except its name is scanned with the same engine; an uninspectable definition is withheld whole), the **rug-pull** (B2 — fingerprints over every scanned field; a redefinition is replaced by a quarantine stub and its calls denied, on every later listing), **JSON-RPC batch arrays** (review C1 — every element scanned and policy-checked; invalid elements replaced by `-32600` in enforce; a reduced request batch still gets one valid response array), and **unparseable / scalar lines** (review C2 — withheld in enforce both directions and answered with the spec's `-32700 Parse error` / `-32600 Invalid Request`; monitor records the verdict and leaves bytes untouched).
+Also defended: **tool-description poisoning** (B1 + review B2 — every field of a tool definition except its name is scanned with the same engine; an uninspectable definition is withheld whole), the **rug-pull** (B2 — fingerprints over every scanned field; a redefinition is replaced by a quarantine stub and its calls denied, on every later listing), **JSON-RPC batch arrays** (review C1 — every element scanned and policy-checked; invalid elements replaced by `-32600` in enforce; a reduced request batch still gets one valid response array), and **unparseable / scalar lines** (review C2 — withheld in enforce both directions and answered with the spec's `-32700 Parse error` / `-32600 Invalid Request`; monitor records the verdict and leaves bytes untouched), **over-long frames / unbounded pending sets** (review A4 — frames are read with a 1,000,000-character cap and drained in chunks, over-long frames are treated as malformed in enforce and streamed byte-for-byte in monitor/passthrough; pending ids and batches are FIFO-bounded, and an evicted response is still scanned as untracked), and **append-only traces** (review A5 — a trace is never truncated, even on a path collision).
 
 ## How it works
 
@@ -138,9 +138,10 @@ at this boundary".
   R-1 in the threat model).
 - stdio transport only; `prompts/` & `resources/` channels are not scanned yet
   (B4); per-server policies only — no cross-server context isolation (F2).
-- Review 2026-11-27 status: A1–A3, A3b, B1, B2, C1, C2 and C3 (server-initiated
-  requests/notifications and untracked responses are now scanned and enforced) are
-  fixed; A4/A5 (unbounded buffering / recorder open mode) are untested.
+- Review 2026-11-27 status: all 15 findings are fixed with regression tests (A1–A3, A3b,
+  B1, B2, C1, C2, C3, plus A4/A5 — bounded frame reads / pending sets and append-only
+  traces — confirmed and fixed Dec 24); `benchmarks/review_repro_2026_11_27.py` reports
+  0 of 17 checks reproducing.
 - Trace files store original frames **verbatim** by default — including any
   secrets that crossed the wire (R-4). Keep traces local / restrict access, or
   run with `--mask-secrets` to mask AWS/GitHub/JWT/Bearer (and truncated
@@ -155,7 +156,7 @@ labs/                 deliberately malicious MCP servers (training dummies — a
 benchmarks/           golden-case suite + defense metrics (run_bench.py)
 demo/                 one-command scripted demo (run_demo.py)
 docs/                 ARCHITECTURE · THREAT_MODEL · ATTACK_TAXONOMY · ADRs · ROADMAP
-tests/                unit + integration (282 tests)
+tests/                unit + integration (294 tests)
 ```
 
 ## ⚠️ Ethics

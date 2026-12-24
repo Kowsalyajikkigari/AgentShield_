@@ -66,6 +66,13 @@ reuse the semantic layer.
 (fail-closed). Detector crash mid-message → pass frame through + mark trace
 (fail-open, logged). Revisit both in ADR-003 review.
 
+**Later amendments (2026-12, documented in `docs/THREAT_MODEL.md`):** malformed and
+over-long frames are fail-closed in enforce since review C2 and A4 (withheld and answered
+with a JSON-RPC error; monitor and passthrough still stream bytes untouched). The trace
+keeps original bytes except for an over-long frame (review A4), where it keeps a declared
+bounded prefix (`raw_truncated: true`, `raw_chars`), and the trace is append-only since
+review A5.
+
 ## References
 
 - Probe capture: this repo, `labs/01_weather_injection/frame_probe.py`

@@ -60,6 +60,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import shutil
 import statistics
 import sys
 import time
@@ -563,6 +564,8 @@ async def measure_latency(lab: str, tool: str, args: dict) -> dict:
 
 
 async def main() -> int:
+    # traces are append-only since review A5; start each benchmark run clean
+    shutil.rmtree(TRACE_DIR, ignore_errors=True)
     TRACE_DIR.mkdir(exist_ok=True)
     print("AgentShield benchmark — every attack through the real proxy")
     print("(fake payloads/credentials, local labs only, no network)")
