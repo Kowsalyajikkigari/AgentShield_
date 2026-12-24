@@ -3,7 +3,7 @@
 All notable changes to AgentShield are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/); versioning: SemVer.
 
-## [0.1.0] — 2026-12-24 (release candidate; tag/publish pending owner approval)
+## [0.1.0] — 2026-12-24
 
 Everything below is the pre-tag development log, organized by milestone.
 The benchmark numbers quoted are reproducible via `python benchmarks/run_bench.py`.
@@ -405,8 +405,8 @@ The benchmark numbers quoted are reproducible via `python benchmarks/run_bench.p
   (`AttributeError: 'NodeId' object has no attribute '_str_cache'`); pytest 9.1.1
   passes all 294 tests (found during the fresh-clone release pre-flight).
 - release pre-flight: version bumped to `0.1.0` (`pyproject.toml`,
-  `agentshield/__init__.py`), CHANGELOG heading prepared for `[0.1.0]` (tag/publish
-  still pending owner approval), demo + benchmark screenshots and an animated GIF
+  `agentshield/__init__.py`), CHANGELOG heading prepared for `[0.1.0]`, demo + benchmark
+  screenshots and an animated GIF
   added under `docs/assets/` and linked from README. Fresh clone (local HEAD):
   `pip install -e ".[dev]"` + demo + 294 tests green on Python 3.10 with
   fastmcp 3.4.17 / mcp 1.30.0 and pytest 9.1.1; secrets-in-history scan found only
@@ -418,6 +418,9 @@ The benchmark numbers quoted are reproducible via `python benchmarks/run_bench.p
   test file forwarded with BLOCK verdict in monitor and withheld with a synthetic
   BLOCK tool error in enforce, trace records written; ALL CHECKS PASSED (Dec 24,
   Node 24 / npx 12 / Python 3.10).
+- release v0.1.0 (Dec 24, owner approval): commits pushed to `origin/main`
+  (`39f16f6`), annotated tag `v0.1.0` pushed, repository made public; GitHub Actions
+  CI green 4/4 (ubuntu/windows × Python 3.10/3.12).
 - detection: `exfil-verb-to-url` false positive — the rule fired on the verb
   ALONE, so ordinary tool text ("Copy this link to invite your team: https://…",
   "Upload your CSV to https://…", "Export … https://…") was BLOCKed at high

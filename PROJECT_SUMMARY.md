@@ -5,10 +5,10 @@
 > reaches the LLM — like a firewall for the agent-tool boundary.
 
 **Author:** Kowsalya Jikkigari
-**Status:** v0.1.0 in final hardening (started Aug 2025, re-baselined Nov 2026).
-All six pillars run end-to-end over the real MCP protocol and the benchmark
-measures them; public release targeted January 2027 (re-baselined 2026-12-01 after review
-findings A1–A3; see README + `docs/ROADMAP.md`).
+**Status:** v0.1.0 shipped 2026-12-24 — public repo (`Kowsalyajikkigari/AgentShield_`),
+annotated tag `v0.1.0` on `39f16f6`, GitHub Actions CI green 4/4 (ubuntu/windows ×
+Python 3.10/3.12) (started Aug 2025). All six pillars run end-to-end over the real MCP
+protocol and the benchmark measures them (see README + `docs/ROADMAP.md`).
 
 ---
 

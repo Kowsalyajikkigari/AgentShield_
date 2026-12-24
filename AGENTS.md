@@ -355,10 +355,12 @@ green on Python 3.10 (fastmcp 3.4.17 / mcp 1.30.0; `pytest<9.2` pinned because 9
 at session start on 3.10), secrets-in-history scan found only fake lab fixtures
 (`AKIAIOSFODNN7EXAMPLE`, fake JWT), screenshots/GIF added; **owner's fresh-clone run
 completed Dec 24** (version 0.1.0, demo passed, 294 tests passed, fresh venv with
-pytest 9.1.1 / fastmcp 3.4.17 / mcp 1.30.0). Still pending before v0.1.0 push/tag:
-**owner's `LEARNING.md` entries (own words) + explicit owner approval**. M9 ship
-`v0.1.0`: **January 2027**
-(re-baselined 2026-12-01 after A1–A3: 17–26 sessions at the measured pace; Dec 13 dropped).
+pytest 9.1.1 / fastmcp 3.4.17 / mcp 1.30.0). **M9 shipped 2026-12-24 with the owner's
+explicit approval:** pushed to `origin/main` (`39f16f6`), annotated tag `v0.1.0` pushed,
+repo made public (owner completed GitHub sudo email verification), GitHub Actions CI green
+4/4 (ubuntu/windows × Python 3.10/3.12) on `39f16f6`. Still pending as a follow-up:
+**owner's `LEARNING.md` entries (own words, Day 8–12)** — deferred by the owner.
+Earlier M9 target was January 2027 (re-baselined 2026-12-01 after A1–A3).
 Out of scope by decision: HTTP transport, `prompts/`/`resources/` channels (B4, planned),
 LLM-as-judge (stretch), cross-server context isolation (v2), and every trace CLI
 (`trace show` / `trace replay` / `trace explain` → v0.2; `cli.py` has only `run`).
