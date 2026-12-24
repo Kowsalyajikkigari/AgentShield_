@@ -52,7 +52,7 @@ def _describe(raw: str) -> dict:
         doc = json.loads(raw)
         if not isinstance(doc, dict):
             return {"type": "malformed"}
-    except (json.JSONDecodeError, ValueError):
+    except (json.JSONDecodeError, ValueError, RecursionError):
         return {"type": "malformed"}
 
     out: dict = {}

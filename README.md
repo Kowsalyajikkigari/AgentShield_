@@ -27,7 +27,7 @@ Real incidents: Google Antigravity, Slack AI exfiltration attacks (2025). Real r
 | 5 | **Record** — full trace of every call; audit any session | ✅ JSONL traces: original bytes + verdicts + forwarded rewrites |
 | 6 | **Benchmark** — attack suite of malicious MCP servers; measured defense rate | ✅ 8 labs, 32 golden cases (trace-checked): **15/15 caught, 0/9 FP** — see scope note for what that does and does not mean |
 
-Also defended: **tool-description poisoning** (B1 + review B2 — every field of a tool definition except its name is scanned with the same engine; an uninspectable definition is withheld whole), the **rug-pull** (B2 — fingerprints over every scanned field; a redefinition is replaced by a quarantine stub and its calls denied, on every later listing), and **JSON-RPC batch arrays** (review C1 — every element scanned and policy-checked; invalid elements replaced by `-32600` in enforce; a reduced request batch still gets one valid response array).
+Also defended: **tool-description poisoning** (B1 + review B2 — every field of a tool definition except its name is scanned with the same engine; an uninspectable definition is withheld whole), the **rug-pull** (B2 — fingerprints over every scanned field; a redefinition is replaced by a quarantine stub and its calls denied, on every later listing), **JSON-RPC batch arrays** (review C1 — every element scanned and policy-checked; invalid elements replaced by `-32600` in enforce; a reduced request batch still gets one valid response array), and **unparseable / scalar lines** (review C2 — withheld in enforce both directions and answered with the spec's `-32700 Parse error` / `-32600 Invalid Request`; monitor records the verdict and leaves bytes untouched).
 
 ## How it works
 
@@ -116,14 +116,16 @@ Still NOT a golden case: a JSON-RPC `error` frame (review B1d — unit
 tests + review repro only), `resource_link` name/title, a secret or REDACT payload in a hidden
 field, a hostile tool NAME (never scanned, never rewritten — a documented B2 residual), JSON-RPC
 batch arrays (review C1 — 42 in-process + raw-client wire e2e tests in `tests/test_c1_batches.py`
-+ review repro; the mcp SDK client does not exercise arrays). **One residual, stated plainly:**
-the `invisible-unicode` rule now reports one segment
++ review repro; the mcp SDK client does not exercise arrays), unparseable / scalar JSON lines
+(review C2 — 16 in-process + wire e2e tests in `tests/test_c2_malformed_lines.py` + review repro;
+no golden case because the mcp SDK client cannot parse a BOM line). **One residual, stated
+plainly:** the `invisible-unicode` rule now reports one segment
 per whitespace-bounded run, so a zero-width-joined instruction is masked whole (E4 had
 "passed" since M5 on the criterion "`[REDACTED]` present" while the instruction stayed readable
 between per-character masks) — but the per-rule cap of 20 still counts, so a REDACT verdict with
-more than 20 separate hidden segments leaves segments 21+ readable. Unparseable lines and
-server-initiated messages are still being hardened (`docs/REVIEW-2026-11-27.md` — review C2 and
-C3a/C3b still reproduce; C1 is fixed).
+more than 20 separate hidden segments leaves segments 21+ readable. Server-initiated messages
+are still being hardened (`docs/REVIEW-2026-11-27.md` — review C3a/C3b still reproduce; C1 and C2
+are fixed).
 None of this is comprehensive injection detection — the claim is "blocked X of Y lab attacks
 at this boundary".
 
@@ -135,10 +137,9 @@ at this boundary".
   R-1 in the threat model).
 - stdio transport only; `prompts/` & `resources/` channels are not scanned yet
   (B4); per-server policies only — no cross-server context isolation (F2).
-- Review 2026-11-27 status: A1–A3, A3b, B1, B2 and C1 are fixed; C2 (a line that
-  fails JSON parsing is forwarded in every mode) and C3 (server-initiated requests
-  and ordinary notifications are forwarded unscanned) are still open; A4/A5
-  (unbounded buffering / recorder open mode) are untested.
+- Review 2026-11-27 status: A1–A3, A3b, B1, B2, C1 and C2 are fixed; C3
+  (server-initiated requests and ordinary notifications are forwarded unscanned)
+  is still open; A4/A5 (unbounded buffering / recorder open mode) are untested.
 - Trace files store original frames **verbatim** by default — including any
   secrets that crossed the wire (R-4). Keep traces local / restrict access, or
   run with `--mask-secrets` to mask AWS/GitHub/JWT/Bearer (and truncated
@@ -153,7 +154,7 @@ labs/                 deliberately malicious MCP servers (training dummies — a
 benchmarks/           golden-case suite + defense metrics (run_bench.py)
 demo/                 one-command scripted demo (run_demo.py)
 docs/                 ARCHITECTURE · THREAT_MODEL · ATTACK_TAXONOMY · ADRs · ROADMAP
-tests/                unit + integration (246 tests)
+tests/                unit + integration (262 tests)
 ```
 
 ## ⚠️ Ethics

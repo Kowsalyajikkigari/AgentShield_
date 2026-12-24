@@ -118,6 +118,20 @@ complete their batch, non-awaited elements leave as their own single messages (o
 before the completed arrays. At shutdown an incomplete batch is dropped (never emitted
 partially) and recorded as `batch-incomplete`.
 
+**Unparseable and scalar lines (review C2, Dec 24):** a line `json.loads` rejects
+(leading BOM, trailing data, a raw control character, deep nesting → `RecursionError`)
+or that parses to a top-level scalar (neither object nor array) is not a JSON-RPC
+frame. It is never forwarded in enforce: the original bytes are withheld in BOTH
+directions and the peer receives the JSON-RPC spec's own error with `id: null` —
+`-32700 Parse error` for a line that is not JSON, `-32600 Invalid Request` for a
+JSON scalar (C2S replies locally and drops the request before the server; S2C writes
+the error to the agent instead). The verdict is always BLOCK with a synthetic HIGH
+`malformed-frame` hit; the raw text is still scanned for the record (same engine and
+100 k caps; content hits and secret redactions recorded), and `enforced` is
+`withheld-malformed`. Monitor records the same verdict and leaves every byte untouched;
+passthrough does zero added work. `RecursionError` is caught in every parse path and
+in the recorder's `_describe`.
+
 ## 5. The scan pipeline (detection/scanner.py)
 
 **What a result contributes to the scan** (review 2026-11-27, B1; owner decisions
@@ -187,6 +201,7 @@ payload re-delivery).
 | tools/list definition over the scan budget (review B2) | — | BLOCK recorded under `scan-budget-exceeded`, `truncated`, forwarded | definition withheld whole (`withheld-budget`); tool stays listed |
 | tools/list redefined tool (B2) | — | redefinition flagged | definition replaced by the quarantine stub on EVERY later listing + tool QUARANTINED (calls denied rest of session) |
 | `tools/list_changed` notification | — | flagged in trace | same (next listing fingerprint-compared) |
+| unparseable line / top-level JSON scalar (review C2) | forward untouched, zero verdict | verdict recorded (BLOCK, `malformed-frame`), bytes untouched | withheld both directions; answered with `-32700 Parse error` / `-32600 Invalid Request` (`id: null`); `withheld-malformed` |
 
 Monitor's promise is absolute: **traffic bytes are never modified** in either
 direction — it is the measure-FP-before-enforcing deployment gate.
@@ -234,8 +249,13 @@ verdict; the combined response array the agent received is its own record
 is recorded as `{"ts": "...", "type": "batch-incomplete", "batch": <id>, "awaited": [<raw ids>]}`
 and never emitted partially.
 
+C2 rewrites keep the same shape: a withheld malformed frame records
+`"type": "malformed"` with `raw` = the original bytes, a `verdict` (BLOCK,
+`malformed-frame`, `enforced: "withheld-malformed"`), and `forwarded` = the
+replacement spec error frame.
+
 Invariants: original bytes survive every rewrite; invalid JSON lines are recorded
-as `"type": "malformed"` (never dropped, never crash); the proxy's own exit code
+as `"type": "malformed"` (never crash; withheld in enforce since C2); the proxy's own exit code
 is normalized to 8-bit so `session_end.exit_code` always equals the real process
 status (POSIX signal deaths like -9 wrap to 247 at the OS boundary).
 
@@ -265,15 +285,18 @@ relaxed by explicit choice. Wire traffic is never affected.
   response or error frame is never an ALLOW: monitor records `scan-budget-exceeded`,
   enforce withholds the whole frame (fail closed). Since B2 (Dec 2) a tool DEFINITION over
   the budget follows the same rule — withheld whole, the tool stays listed.
+- Parser: a line `json.loads` rejects (BOM, trailing data, raw control char, deep
+  nesting) or a scalar JSON value is a malformed frame (C2, Dec 24) — never forwarded
+  in enforce and never a crash.
 
 ## 10. Known limits (honest scoreboard)
 
 stdio transport only (no HTTP/session concerns); `tools/*` channel only —
 `prompts/` and `resources/` payloads pass unscanned today (taxonomy B4, planned);
 no LLM-as-judge (rules-only v1 by scope cut); per-server policy only (no shared
-context isolation across servers); review C2/C3 still open — unparseable lines and
-server-initiated requests / ordinary notifications are forwarded unscanned in every
-mode (C1 batches are handled). Full list with reasons: `THREAT_MODEL.md`.
+context isolation across servers); review C3 still open — server-initiated requests /
+ordinary notifications are forwarded unscanned in every mode (C1 batches and C2
+unparseable/scalar lines are handled). Full list with reasons: `THREAT_MODEL.md`.
 
 ## 11. Design decisions at a glance
 

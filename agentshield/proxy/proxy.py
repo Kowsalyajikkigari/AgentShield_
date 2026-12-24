@@ -96,8 +96,21 @@ SYNTHETIC_ERROR_CODE = -32603  # JSON-RPC "internal error": we answer on the ser
 # record shows whether it carried an instruction — and in enforce replaced by the
 # spec's own answer, an Invalid Request error with a null id. Never recursed.
 INVALID_REQUEST_CODE = -32600
+PARSE_ERROR_CODE = -32700
+
+# -- C2: unparseable / non-JSON-RPC lines -----------------------------------------
+# A line that json.loads rejects (leading BOM, trailing data, a raw control
+# character, deep nesting -> RecursionError) or that parses to a scalar is not a
+# JSON-RPC frame. Forwarding it lets a client with a more lenient parser act on
+# bytes we never inspected (parser differential, review 2026-11-27 C2). Fail
+# closed: enforce withholds it and answers with the spec's own error (id null);
+# monitor records the verdict and leaves every byte untouched. The raw text is
+# still scanned for the record (same engine, same caps — like C1's invalid
+# string elements), and a synthetic HIGH `malformed-frame` hit says why.
+MALFORMED_RULE = "malformed-frame"
 _WITHHOLD_LABELS = frozenset({"blocked", "withheld-description", "withheld-budget",
-                              "withheld-metadata", "blocked-request", "quarantined"})
+                              "withheld-metadata", "blocked-request", "quarantined",
+                              "withheld-malformed"})
 _REDACT_LABELS = frozenset({"redacted", "redacted-description", "redacted-metadata"})
 
 
@@ -106,6 +119,31 @@ def _invalid_request_element() -> dict:
     return {"jsonrpc": "2.0", "id": None,
             "error": {"code": INVALID_REQUEST_CODE,
                       "message": "Invalid Request: batch elements must be JSON-RPC objects"}}
+
+
+def _parse_error_frame() -> dict:
+    """JSON-RPC 2.0 Parse error (id null: the id could not be detected)."""
+    return {"jsonrpc": "2.0", "id": None,
+            "error": {"code": PARSE_ERROR_CODE,
+                      "message": "Parse error: malformed JSON-RPC frame withheld"}}
+
+
+def _invalid_frame() -> dict:
+    """JSON-RPC 2.0 Invalid Request for valid JSON that is neither an object nor a batch."""
+    return {"jsonrpc": "2.0", "id": None,
+            "error": {"code": INVALID_REQUEST_CODE,
+                      "message": "Invalid Request: frame must be a JSON-RPC object or batch"}}
+
+
+def _malformed_hit(what: str) -> Hit:
+    """Synthetic HIGH hit for a frame the semantic layer cannot parse (C2)."""
+    return Hit(
+        rule=MALFORMED_RULE,
+        category="malformed",
+        severity="high",  # unparseable bytes are treated as hostile: fail closed
+        span=(0, 0),
+        snippet=what[:120],
+    )
 
 
 def _json_type(value: object) -> str:
@@ -828,13 +866,66 @@ class Proxy:
             return _RequestDecision(None, [], line)
         try:
             doc = json.loads(line)
-        except (json.JSONDecodeError, ValueError):
-            return _RequestDecision(None, [], line)
+        except (json.JSONDecodeError, ValueError, RecursionError):
+            return self._malformed_c2s(line, "line is not valid JSON", parse_error=True)
         if isinstance(doc, list):
             return self._inspect_batch(doc, line)
-        verdict, block_line = self._inspect_request(line)
+        if not isinstance(doc, dict):
+            return self._malformed_c2s(
+                line, "JSON-RPC frame is not an object or batch", parse_error=False)
+        verdict, block_line = self._inspect_request_doc(doc)
         if block_line is not None:
             return _RequestDecision(verdict, [block_line], None)
+        return _RequestDecision(verdict, [], line)
+
+    def _malformed_verdict(self, line: str, what: str) -> dict:
+        """Verdict for a frame the semantic layer cannot parse (C2).
+
+        Always BLOCK (fail closed): a parser differential is not a bet to take.
+        The raw text is still scanned for the record — same engine, same caps,
+        same redaction walk as every other string the proxy sees — and the
+        synthetic HIGH `malformed-frame` hit carries the structural reason.
+        """
+        v = _fail_closed(scan(line), len(line))
+        hits = [h.to_json() for h in v.hits]
+        hits.append(_malformed_hit(what).to_json())
+        return {
+            "action": BLOCK,
+            "engine": ENGINE,
+            "scanned_chars": v.scanned_chars,
+            "truncated": v.truncated,
+            "hits": hits,
+            "redactions": [r.to_json() for r in v.redactions],
+        }
+
+    def _report_malformed(self, verdict: dict) -> None:
+        rules = ", ".join(dict.fromkeys(h["rule"] for h in verdict["hits"])) or "-"
+        print(
+            f"[agentshield] verdict id=None action={verdict['action']} mode={self.mode} "
+            f"enforced={verdict.get('enforced', '-')} rules={rules} "
+            f"secrets={len(verdict['redactions'])}",
+            file=sys.stderr,
+        )
+
+    def _malformed_s2c(self, line: str, what: str, *, parse_error: bool) -> tuple[dict, str]:
+        verdict = self._malformed_verdict(line, what)
+        out = line
+        if self.mode == "enforce":
+            verdict["enforced"] = "withheld-malformed"
+            frame = _parse_error_frame() if parse_error else _invalid_frame()
+            out = json.dumps(frame, ensure_ascii=False) + "\n"
+        self._report_malformed(verdict)
+        return verdict, out
+
+    def _malformed_c2s(self, line: str, what: str, *, parse_error: bool) -> _RequestDecision:
+        verdict = self._malformed_verdict(line, what)
+        if self.mode == "enforce":
+            verdict["enforced"] = "withheld-malformed"
+            frame = _parse_error_frame() if parse_error else _invalid_frame()
+            reply = json.dumps(frame, ensure_ascii=False) + "\n"
+            self._report_malformed(verdict)
+            return _RequestDecision(verdict, [reply], None)
+        self._report_malformed(verdict)
         return _RequestDecision(verdict, [], line)
 
     def _inspect_batch(self, docs: list[Any], line: str) -> _RequestDecision:
@@ -881,8 +972,7 @@ class Proxy:
                 truncated = truncated or tr
                 continue
 
-            element_line = json.dumps(element, ensure_ascii=False) + "\n"
-            verdict, block_line = self._inspect_request(element_line)
+            verdict, block_line = self._inspect_request_doc(element)
             if verdict is not None:
                 action = verdict["action"]
                 sc = int(verdict.get("scanned_chars", 0))
@@ -976,9 +1066,15 @@ class Proxy:
             return None, None
         try:
             doc = json.loads(line)
-        except (json.JSONDecodeError, ValueError):
+        except (json.JSONDecodeError, ValueError, RecursionError):
             return None, None
-        if not isinstance(doc, dict) or doc.get("method") != "tools/call":
+        if not isinstance(doc, dict):
+            return None, None
+        return self._inspect_request_doc(doc)
+
+    def _inspect_request_doc(self, doc: dict) -> tuple[dict | None, str | None]:
+        """Policy-check one already-parsed request object (single frame or batch element)."""
+        if doc.get("method") != "tools/call":
             return None, None
         rid = doc.get("id")
         if rid is None:
@@ -1043,7 +1139,7 @@ class Proxy:
             return
         try:
             doc = json.loads(line)
-        except (json.JSONDecodeError, ValueError):
+        except (json.JSONDecodeError, ValueError, RecursionError):
             return
         elements = doc if isinstance(doc, list) else [doc]
         for element in elements:
@@ -1078,12 +1174,13 @@ class Proxy:
             return None, line
         try:
             doc = json.loads(line)
-        except (json.JSONDecodeError, ValueError):
-            return None, line
+        except (json.JSONDecodeError, ValueError, RecursionError):
+            return self._malformed_s2c(line, "line is not valid JSON", parse_error=True)
         if isinstance(doc, list):
             return self._process_server_line(doc, line)
         if not isinstance(doc, dict):
-            return None, line
+            return self._malformed_s2c(
+                line, "JSON-RPC frame is not an object or batch", parse_error=False)
         rid = doc.get("id")
         if rid is None:
             return self._process_notification(doc, line)

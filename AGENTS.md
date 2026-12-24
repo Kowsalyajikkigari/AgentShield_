@@ -1,10 +1,10 @@
 # AGENTS.md — briefing for AI coding agents
 
 > **Read this first in every session.** It replaces re-reading ~5,000 lines of code + docs.
-> Baseline 2026-12-24 (after C1): 246 tests green, ruff + mypy clean;
+> Baseline 2026-12-24 (after C2): 262 tests green, ruff + mypy clean;
 > benchmark 32 cases, every one judged on the agent-visible view AND the trace: 15/15 enforce ·
 > 8/8 monitor · 0/9 FP · 9/9 fully scanned (residual: under REDACT, >20 separate hidden segments
-> leave the tail — the per-rule cap). Review 2026-11-27: 3 of 15 repro checks remain (C2, C3a, C3b).
+> leave the tail — the per-rule cap). Review 2026-11-27: 2 of 15 repro checks remain (C3a, C3b).
 >
 > **Rule: the code wins.** This file is a map, not the territory. Anything marked
 > *(verify)* changes often — check it before relying on it. If this file and the code
@@ -53,8 +53,8 @@ labs/01..08/          deliberately MALICIOUS servers (training dummies; fake dom
 benchmarks/           run_bench.py (32 golden cases → report.json; each case judged on what the
                       agent can read + the proxy's own trace) · verify_labs.py
 demo/run_demo.py      3-scenario scripted demo → metrics.json
-tests/                16 files, unit + e2e over the REAL proxy (mcp SDK client; C1 batches
-                      also over a raw batch-tolerant client)
+tests/                17 files, unit + e2e over the REAL proxy (mcp SDK client; C1 batches
+                      and C2 malformed lines also over a raw client)
 docs/                 ARCHITECTURE · THREAT_MODEL · ATTACK_TAXONOMY · ROADMAP · adr/001
 ```
 
@@ -119,6 +119,16 @@ Deep dives when needed: `docs/ARCHITECTURE.md` (how it works), `docs/THREAT_MODE
   `decide(all hits)`); clean batch byte-identical; monitor untouched. Held S2C lines release
   non-awaited elements as their OWN single messages (outbox) before completed arrays.
   Passthrough untouched; all-empty/clean single frames keep `_inspect_request`'s exact path.
+- **C2 malformed lines (Dec 24):** a line `json.loads` rejects (leading BOM, trailing data,
+  raw control char, deep nesting → `RecursionError`) or parses to a scalar — neither object
+  nor batch — is never forwarded in enforce: S2C gets the spec's error with `id:null` (`-32700`
+  Parse error for unparseable, `-32600` Invalid Request for a scalar), C2S gets the same local
+  reply and is dropped before the server. Verdict: action BLOCK, synthetic HIGH
+  `malformed-frame` hit, raw text still scanned for the record (same caps; content hits +
+  secrets), `enforced:"withheld-malformed"`; trace `raw` keeps the original bytes and
+  `forwarded` is the replacement. Monitor records the same verdict and leaves every byte
+  untouched; passthrough zero added work; `RecursionError` caught in every parse path and in
+  `_describe` (never-crash).
 - **B1 + review-B2, tool definitions:** every string VALUE of a tool definition except `name`
   (title, annotations, inputSchema/outputSchema text incl. nested property descriptions,
   enum/default strings, `_meta`, `icons`) is ONE scanned buffer per definition, same engine,
@@ -137,7 +147,8 @@ Deep dives when needed: `docs/ARCHITECTURE.md` (how it works), `docs/THREAT_MODE
   `_quarantined_tools` → later calls denied request-side.
 - **Trace (JSONL, line-flushed, thread-safe):** `raw` = ORIGINAL bytes, never rewritten;
   any rewrite rides in `forwarded`; `verdict` on scanned frames; malformed lines recorded
-  as `"type":"malformed"`, never dropped, never crash. C1 adds record-level `batch` (on the
+  as `"type":"malformed"`, never crash; when enforcement rewrites/withholds one, `raw` stays
+  original and `forwarded` carries the spec error (C2). C1 adds record-level `batch` (on the
   held S2C frame), `"type":"batch-reply"` (the combined array) and `"type":"batch-incomplete"`
   (shutdown). `--mask-secrets` = opt-in at-rest masking (strict patterns + a looser fragment
   tier), session marked `mask_secrets: true`.
@@ -185,7 +196,9 @@ within run-to-run noise — don't quote a figure. **Scope:** 32 cases =
 JSON-RPC `error` frame (B1d — unit + review repro only), `resource_link` name/title,
 REDACT/secrets in a hidden field, a hostile tool NAME, batches (C1 — in-process + raw-client
 wire e2e in `tests/test_c1_batches.py` + review repro only; the mcp SDK client does not
-exercise batch arrays), unparseable lines / server-initiated messages (C2/C3 — still open).
+exercise batch arrays), unparseable / scalar lines (C2 — `tests/test_c2_malformed_lines.py`,
+16 tests incl. wire e2e + review repro; no golden case, the mcp SDK client cannot parse a BOM
+line), server-initiated messages (C3 — still open).
 The claim
 stays "blocked X of Y lab attacks".
 
@@ -230,7 +243,14 @@ description-budget fail-closed → landed with B2); **B2 FIXED 2026-12-02** (eve
   strongest ELEMENT action, clean batch byte-identical, monitor untouched; `_PendingBatch` /
   `_id_batch` / `_outbox`; trace `batch` / `batch-reply` / `batch-incomplete` —
   `tests/test_c1_batches.py`, 42 tests incl. raw-client wire e2e; repro C1 "not reproduced");
-  3 of the 15 repro checks remain — C2, C3a, C3b.
+  **C2 FIXED 2026-12-24** (unparseable lines — BOM, trailing data, raw control char, deep
+  nesting `RecursionError` — and top-level scalar JSON are fail-closed in enforce BOTH
+  directions: withheld and answered with spec `-32700` Parse error / `-32600` Invalid
+  Request `id:null`; monitor records the verdict and leaves bytes untouched; passthrough
+  zero added work; verdict has synthetic HIGH `malformed-frame` + raw text scanned for the
+  record; trace `raw` original, `forwarded` replacement; `tests/test_c2_malformed_lines.py`,
+  16 tests incl. wire e2e; repro C2 "not reproduced"); 2 of the 15 repro checks remain —
+  C3a, C3b.
 **A3b mask granularity — found Dec 2 by the benchmark marker check (not the review), FIXED
 the same day** (`scanner._segments`: `invisible-unicode` findings are whitespace-bounded
 segments, first→last invisible char; rule-specific by owner decision — no other rule, cap,
@@ -295,7 +315,8 @@ LLM-judge eval, HTTP transport. The real-server smoke script is uncommitted at
 ## 8. Vocabulary (use these exact terms)
 
 C2S / S2C · pump · frame · verdict · hit · span · enforce / monitor / passthrough ·
-withheld (B1 description) · quarantined (B2 tool) · batch / pending batch / local reply /
-`batch-reply` / `batch-incomplete` (C1) · at-rest masking (`--mask-secrets`) ·
+withheld (B1 description) · quarantined (B2 tool) · withheld-malformed / `malformed-frame`
+(C2) · batch / pending batch / local reply / `batch-reply` / `batch-incomplete` (C1) ·
+at-rest masking (`--mask-secrets`) ·
 rules-v1 · A2/A3a/A4/B1/B2/F1/G1 (taxonomy ids) · E1–E15 / M1–M8 / C1–C9 (benchmark ids) ·
 R-1..R-8 (residual risks) · M1..M9 (milestones) · ADR-001.

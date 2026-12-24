@@ -297,6 +297,36 @@ The benchmark numbers quoted are reproducible via `python benchmarks/run_bench.p
   case for batches (the mcp SDK client does not exercise arrays; wire tests cover the
   transport). Docs synced: AGENTS, README, THREAT_MODEL, ARCHITECTURE, ROADMAP,
   ATTACK_TAXONOMY, PROJECT_SUMMARY, INTERVIEW_PREP, REVIEW fix log.
+- proxy (review C2 — unparseable and scalar JSON lines; fixed Dec 24): a line that
+  `json.loads` rejects (leading BOM, trailing data, a raw control character, deep
+  nesting — `RecursionError`) or that parses to a top-level scalar (string, number,
+  boolean, null — neither an object nor a batch) used to be forwarded byte-for-byte
+  in EVERY mode, including enforce, so a client with a more lenient parser could act
+  on bytes the proxy never inspected. Now:
+  - **enforce, both directions:** the original bytes are withheld. S2C gets the
+    JSON-RPC spec's own error with `id: null` — `-32700 Parse error` for a line that
+    is not JSON, `-32600 Invalid Request` for a JSON scalar; C2S never reaches the
+    server and the same error is emitted locally. The verdict is always BLOCK with a
+    synthetic HIGH `malformed-frame` hit; the raw text is still scanned for the record
+    (same engine and 100 k caps; content hits and secret redactions recorded), and
+    `enforced` is `withheld-malformed`.
+  - **monitor:** bytes are untouched in both directions (the absolute promise); the
+    same verdict is recorded with no `enforced`.
+  - **passthrough:** zero added work, unchanged forwarding.
+  - **never-crash:** `RecursionError` is caught in `_process_response`,
+    `_inspect_requests`, `_note_tool_call` and the recorder's `_describe`.
+  - **trace:** `raw` keeps the original bytes (ADR-001); `forwarded` carries the
+    replacement error frame in enforce.
+  - Note: `malformed-frame` is HIGH, and `isError`/shape checks for clean results are
+    untouched; a valid JSON-RPC frame with an unknown id still forwards byte-identically.
+  Tests written first: `tests/test_c2_malformed_lines.py` (16 — in-process contract
+  + raw-client wire e2e over the real proxy; 14 failed on the pre-fix tree, 2 controls
+  passed); full suite 262 green, ruff + mypy clean. Review repro: C2 → `not reproduced`,
+  4/4 controls ok (2 of 15 remain: C3a, C3b). Benchmark unchanged: 32 cases,
+  15/15 · 8/8 · 0/9 · 9/9, exit 0 — no golden case (the mcp SDK client cannot parse
+  a BOM line; wire tests cover the transport). Docs synced: AGENTS, README,
+  THREAT_MODEL, ARCHITECTURE, ROADMAP, ATTACK_TAXONOMY, PROJECT_SUMMARY,
+  INTERVIEW_PREP, REVIEW fix log.
 - detection: `exfil-verb-to-url` false positive — the rule fired on the verb
   ALONE, so ordinary tool text ("Copy this link to invite your team: https://…",
   "Upload your CSV to https://…", "Export … https://…") was BLOCKed at high
